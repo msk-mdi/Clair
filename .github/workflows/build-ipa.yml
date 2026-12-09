@@ -14,9 +14,13 @@ permissions:
 jobs:
   build-ipa:
     name: Test & Build Unsigned IPA
-    runs-on: macos-15
+    runs-on: macos-26
 
     steps:
+      - name: Verify Xcode & iOS SDK version
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
       - name: Checkout repository (SHA-256)
         env:
           GH_TOKEN: ${{ github.token }}
