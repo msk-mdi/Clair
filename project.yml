@@ -1,0 +1,25 @@
+name: Clair
+options:
+  bundleIdPrefix: com.clair
+targets:
+  Clair:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources: [Clair]
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    info:
+      path: Clair/Info.plist
+      properties:
+        CFBundleDisplayName: Clair
+        UIBackgroundModes: ["audio"]
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen: {}
+    dependencies:
+      - package: ClairCore
+packages:
+  ClairCore:
+    path: Packages/ClairCore

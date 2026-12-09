@@ -1,0 +1,468 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0A1D2F1285E886B37051374F /* PersistenceModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAD815E4803275B5C6DE7DDD /* PersistenceModels.swift */; };
+		19FBC81409A66107545D04C4 /* VideoPlayerLayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6FF9EF4CE66CAC83E7F5F22 /* VideoPlayerLayerView.swift */; };
+		1AECB45CA404D670A66E2B76 /* FeedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43BAEADB78F32565A3138C8A /* FeedView.swift */; };
+		1F74B20D059578534C183ABE /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4466DD634FE1E1D4DE9B476F /* LibraryView.swift */; };
+		3AD046A22AC3D5C94825F11A /* ClairCore in Frameworks */ = {isa = PBXBuildFile; productRef = B394080B38B73CA36E3132BB /* ClairCore */; };
+		4D601B3DBD8F59BCBBB29209 /* PlayerViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D654B623E59FE29FAAC712D8 /* PlayerViews.swift */; };
+		5CB1EDE53C4AB084C6E25FC1 /* YouTubeResourceLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4FA6974B397A23007F1C7DF /* YouTubeResourceLoader.swift */; };
+		61A9A1515B7F2D4615882BF3 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86161A107CD19CE81730BB66 /* SearchView.swift */; };
+		8D7737BA4F2D91A298C2BEDA /* ChannelDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F9C1F557683DC3FD238ECD0 /* ChannelDetailView.swift */; };
+		A747A3BB367E91CFD59FFAAA /* DownloadManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D84ED04FCD5DA50EEDE0567 /* DownloadManager.swift */; };
+		B6BE43DCDF735A9F539796F1 /* ClairApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81444A479C0F42E7EB44A74F /* ClairApp.swift */; };
+		BFBAC30F41C0DAB290873A73 /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0ECD042CC8F859451A3C6652 /* AppSettings.swift */; };
+		EC2E44D9997E33DF8A519829 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C386202FA08D26CFD2CAEE33 /* Assets.xcassets */; };
+		ECE47CA2744DB8C97695D164 /* PlayerEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A1B47295DBFC91AA5932AC1 /* PlayerEngine.swift */; };
+		EE3FB9CC1A16737F3895E3DD /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C32E1240B0E45DF00AE9E1A6 /* SettingsView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		0ECD042CC8F859451A3C6652 /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
+		1A1B47295DBFC91AA5932AC1 /* PlayerEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerEngine.swift; sourceTree = "<group>"; };
+		2F9C1F557683DC3FD238ECD0 /* ChannelDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelDetailView.swift; sourceTree = "<group>"; };
+		43BAEADB78F32565A3138C8A /* FeedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedView.swift; sourceTree = "<group>"; };
+		4466DD634FE1E1D4DE9B476F /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
+		4F41196DBE5DB79408E52B80 /* ClairCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ClairCore; path = Packages/ClairCore; sourceTree = SOURCE_ROOT; };
+		5D84ED04FCD5DA50EEDE0567 /* DownloadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadManager.swift; sourceTree = "<group>"; };
+		81444A479C0F42E7EB44A74F /* ClairApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClairApp.swift; sourceTree = "<group>"; };
+		86161A107CD19CE81730BB66 /* SearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchView.swift; sourceTree = "<group>"; };
+		A021EA69C0B2125FDA4E24EB /* Clair.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Clair.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		ACE9E7756B6E714E31FF0325 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		B4FA6974B397A23007F1C7DF /* YouTubeResourceLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeResourceLoader.swift; sourceTree = "<group>"; };
+		BAD815E4803275B5C6DE7DDD /* PersistenceModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersistenceModels.swift; sourceTree = "<group>"; };
+		C32E1240B0E45DF00AE9E1A6 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		C386202FA08D26CFD2CAEE33 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		D654B623E59FE29FAAC712D8 /* PlayerViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerViews.swift; sourceTree = "<group>"; };
+		E6FF9EF4CE66CAC83E7F5F22 /* VideoPlayerLayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoPlayerLayerView.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		9199664C15F64E2AE17775C5 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3AD046A22AC3D5C94825F11A /* ClairCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		1940692DEA77B45A5C8DF644 = {
+			isa = PBXGroup;
+			children = (
+				304367EE08A7F6877786E6E6 /* Clair */,
+				D6A72CF907A5BDA003D9C1EB /* Packages */,
+				574A7C1480D38DBF9839AB01 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		1FD7A8F254466769AD9DAA58 /* Settings */ = {
+			isa = PBXGroup;
+			children = (
+				C32E1240B0E45DF00AE9E1A6 /* SettingsView.swift */,
+			);
+			path = Settings;
+			sourceTree = "<group>";
+		};
+		234F3265874AF3589A94E9B0 /* Library */ = {
+			isa = PBXGroup;
+			children = (
+				4466DD634FE1E1D4DE9B476F /* LibraryView.swift */,
+			);
+			path = Library;
+			sourceTree = "<group>";
+		};
+		23C215BC61A11CE6C86CA72A /* Features */ = {
+			isa = PBXGroup;
+			children = (
+				F9CAC613BEF0FF90976DA579 /* Channel */,
+				E0124B9CDB54AB212EF3694D /* Feed */,
+				234F3265874AF3589A94E9B0 /* Library */,
+				698509518359468B20A22A76 /* Search */,
+				1FD7A8F254466769AD9DAA58 /* Settings */,
+			);
+			path = Features;
+			sourceTree = "<group>";
+		};
+		24B08225886054832B6140D7 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				81444A479C0F42E7EB44A74F /* ClairApp.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		304367EE08A7F6877786E6E6 /* Clair */ = {
+			isa = PBXGroup;
+			children = (
+				C386202FA08D26CFD2CAEE33 /* Assets.xcassets */,
+				ACE9E7756B6E714E31FF0325 /* Info.plist */,
+				24B08225886054832B6140D7 /* App */,
+				8CE1C59869E6C7850BE2FD9A /* Downloads */,
+				23C215BC61A11CE6C86CA72A /* Features */,
+				8BA52103507CE71CA1F838BF /* Models */,
+				C4F2BC92B17B74A4434C6E9A /* Player */,
+			);
+			path = Clair;
+			sourceTree = "<group>";
+		};
+		574A7C1480D38DBF9839AB01 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A021EA69C0B2125FDA4E24EB /* Clair.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		698509518359468B20A22A76 /* Search */ = {
+			isa = PBXGroup;
+			children = (
+				86161A107CD19CE81730BB66 /* SearchView.swift */,
+			);
+			path = Search;
+			sourceTree = "<group>";
+		};
+		8BA52103507CE71CA1F838BF /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				0ECD042CC8F859451A3C6652 /* AppSettings.swift */,
+				BAD815E4803275B5C6DE7DDD /* PersistenceModels.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		8CE1C59869E6C7850BE2FD9A /* Downloads */ = {
+			isa = PBXGroup;
+			children = (
+				5D84ED04FCD5DA50EEDE0567 /* DownloadManager.swift */,
+			);
+			path = Downloads;
+			sourceTree = "<group>";
+		};
+		C4F2BC92B17B74A4434C6E9A /* Player */ = {
+			isa = PBXGroup;
+			children = (
+				1A1B47295DBFC91AA5932AC1 /* PlayerEngine.swift */,
+				D654B623E59FE29FAAC712D8 /* PlayerViews.swift */,
+				E6FF9EF4CE66CAC83E7F5F22 /* VideoPlayerLayerView.swift */,
+				B4FA6974B397A23007F1C7DF /* YouTubeResourceLoader.swift */,
+			);
+			path = Player;
+			sourceTree = "<group>";
+		};
+		D6A72CF907A5BDA003D9C1EB /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				4F41196DBE5DB79408E52B80 /* ClairCore */,
+			);
+			path = Packages;
+			sourceTree = "<group>";
+		};
+		E0124B9CDB54AB212EF3694D /* Feed */ = {
+			isa = PBXGroup;
+			children = (
+				43BAEADB78F32565A3138C8A /* FeedView.swift */,
+			);
+			path = Feed;
+			sourceTree = "<group>";
+		};
+		F9CAC613BEF0FF90976DA579 /* Channel */ = {
+			isa = PBXGroup;
+			children = (
+				2F9C1F557683DC3FD238ECD0 /* ChannelDetailView.swift */,
+			);
+			path = Channel;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		ABC5F612D5D37A79374267C3 /* Clair */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 11CC709A8AAF3C17B622AC9C /* Build configuration list for PBXNativeTarget "Clair" */;
+			buildPhases = (
+				DFF6936A0EE1D408A0CBA250 /* Sources */,
+				D36E0BA61FA4AB9E5EDA28A1 /* Resources */,
+				9199664C15F64E2AE17775C5 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Clair;
+			packageProductDependencies = (
+				B394080B38B73CA36E3132BB /* ClairCore */,
+			);
+			productName = Clair;
+			productReference = A021EA69C0B2125FDA4E24EB /* Clair.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		41B5A04A7D990F0D6DA4BCD2 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 4E19FBCDAFB92CA491FD1BE6 /* Build configuration list for PBXProject "Clair" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 1940692DEA77B45A5C8DF644;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				B1B6424B432357D0DA3B2A21 /* XCLocalSwiftPackageReference "Packages/ClairCore" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 574A7C1480D38DBF9839AB01 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				ABC5F612D5D37A79374267C3 /* Clair */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		D36E0BA61FA4AB9E5EDA28A1 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EC2E44D9997E33DF8A519829 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		DFF6936A0EE1D408A0CBA250 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BFBAC30F41C0DAB290873A73 /* AppSettings.swift in Sources */,
+				8D7737BA4F2D91A298C2BEDA /* ChannelDetailView.swift in Sources */,
+				B6BE43DCDF735A9F539796F1 /* ClairApp.swift in Sources */,
+				A747A3BB367E91CFD59FFAAA /* DownloadManager.swift in Sources */,
+				1AECB45CA404D670A66E2B76 /* FeedView.swift in Sources */,
+				1F74B20D059578534C183ABE /* LibraryView.swift in Sources */,
+				0A1D2F1285E886B37051374F /* PersistenceModels.swift in Sources */,
+				ECE47CA2744DB8C97695D164 /* PlayerEngine.swift in Sources */,
+				4D601B3DBD8F59BCBBB29209 /* PlayerViews.swift in Sources */,
+				61A9A1515B7F2D4615882BF3 /* SearchView.swift in Sources */,
+				EE3FB9CC1A16737F3895E3DD /* SettingsView.swift in Sources */,
+				19FBC81409A66107545D04C4 /* VideoPlayerLayerView.swift in Sources */,
+				5CB1EDE53C4AB084C6E25FC1 /* YouTubeResourceLoader.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		506D919FE8E42FE47B5060AB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = Clair/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.clair.Clair;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		6121C555B69A1524B7422D70 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = Clair/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.clair.Clair;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		DE0582AD9E5B1BBB4B3A2A75 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		E9CFB82B1691C1AC0C20E9AB /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		11CC709A8AAF3C17B622AC9C /* Build configuration list for PBXNativeTarget "Clair" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				506D919FE8E42FE47B5060AB /* Debug */,
+				6121C555B69A1524B7422D70 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		4E19FBCDAFB92CA491FD1BE6 /* Build configuration list for PBXProject "Clair" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DE0582AD9E5B1BBB4B3A2A75 /* Debug */,
+				E9CFB82B1691C1AC0C20E9AB /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		B1B6424B432357D0DA3B2A21 /* XCLocalSwiftPackageReference "Packages/ClairCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/ClairCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		B394080B38B73CA36E3132BB /* ClairCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ClairCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 41B5A04A7D990F0D6DA4BCD2 /* Project object */;
+}

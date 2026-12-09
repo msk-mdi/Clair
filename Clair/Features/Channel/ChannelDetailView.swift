@@ -1,0 +1,164 @@
+import SwiftUI
+import SwiftData
+import ClairCore
+
+public struct ChannelDetailView: View {
+    public let channelId: String
+    public let fallbackChannel: ChannelSummary?
+
+    @Environment(PlayerEngine.self) private var engine
+    @Environment(AppSettings.self) private var settings
+    @Environment(\.modelContext) private var modelContext
+    @Query private var subscriptions: [SubscribedChannel]
+
+    @State private var channelHeader: ChannelSummary?
+    @State private var bannerURL: URL?
+    @State private var videos: [VideoSummary] = []
+    @State private var continuationToken: String?
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+
+    public init(channelId: String, fallbackChannel: ChannelSummary? = nil) {
+        self.channelId = channelId
+        self.fallbackChannel = fallbackChannel
+    }
+
+    private var activeChannel: ChannelSummary {
+        channelHeader ?? fallbackChannel ?? ChannelSummary(id: channelId, name: "Channel")
+    }
+
+    private var isSubscribed: Bool {
+        subscriptions.contains { $0.channelId == channelId }
+    }
+
+    private var displayedVideos: [VideoSummary] {
+        settings.hideShorts ? videos.filter { !$0.isShort } : videos
+    }
+
+    public var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if let bannerURL {
+                    AsyncImage(url: bannerURL) { img in
+                        img.resizable().scaledToFill()
+                    } placeholder: {
+                        Color.secondary.opacity(0.2)
+                    }
+                    .frame(height: 110)
+                    .clipped()
+                }
+
+                HStack(spacing: 14) {
+                    AsyncImage(url: activeChannel.avatarURL) { img in
+                        img.resizable().scaledToFill()
+                    } placeholder: {
+                        Circle().fill(.secondary.opacity(0.25))
+                    }
+                    .frame(width: 64, height: 64)
+                    .clipShape(Circle())
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(activeChannel.name)
+                            .font(.title3.weight(.bold))
+                        if let handle = activeChannel.handle {
+                            Text(handle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if let subs = activeChannel.subscriberCountText {
+                            Text(subs)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Spacer()
+
+                    Button(isSubscribed ? "Subscribed" : "Subscribe") {
+                        toggleSubscription()
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(isSubscribed ? Color(.secondarySystemFill) : Color.primary, in: Capsule())
+                    .foregroundStyle(isSubscribed ? Color.primary : Color(.systemBackground))
+                }
+                .padding(.horizontal)
+
+                Divider()
+
+                if isLoading && videos.isEmpty {
+                    ProgressView("Loading uploads...")
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 40)
+                } else if let error = errorMessage, videos.isEmpty {
+                    ContentUnavailableView("Couldn't Load Channel", systemImage: "exclamationmark.triangle", description: Text(error))
+                } else {
+                    LazyVStack(spacing: 18) {
+                        ForEach(displayedVideos) { video in
+                            VideoRowCard(video: video)
+                                .onTapGesture {
+                                    engine.play(video: video, expand: true)
+                                }
+                        }
+
+                        if continuationToken != nil {
+                            Button("Load More") {
+                                Task { await loadMore() }
+                            }
+                            .buttonStyle(.bordered)
+                            .padding(.vertical, 8)
+                        }
+                    }
+                    .padding(.horizontal)
+                    .padding(.bottom, 80)
+                }
+            }
+        }
+        .navigationTitle(activeChannel.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            if videos.isEmpty {
+                await loadChannel()
+            }
+        }
+    }
+
+    private func loadChannel() async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            let page = try await engine.innerTube.fetchChannelVideos(channelId: channelId)
+            channelHeader = page.channelHeader ?? fallbackChannel
+            bannerURL = page.bannerURL
+            videos = page.videos
+            continuationToken = page.continuationToken
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func loadMore() async {
+        guard let token = continuationToken else { return }
+        if let page = try? await engine.innerTube.fetchChannelVideos(channelId: channelId, continuation: token) {
+            videos.append(contentsOf: page.videos)
+            continuationToken = page.continuationToken
+        }
+    }
+
+    private func toggleSubscription() {
+        if let existing = subscriptions.first(where: { $0.channelId == channelId }) {
+            modelContext.delete(existing)
+        } else {
+            let sub = SubscribedChannel(
+                channelId: channelId,
+                name: activeChannel.name,
+                handle: activeChannel.handle,
+                avatarURLString: activeChannel.avatarURL?.absoluteString
+            )
+            modelContext.insert(sub)
+        }
+        try? modelContext.save()
+    }
+}

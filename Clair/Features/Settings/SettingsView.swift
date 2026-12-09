@@ -1,0 +1,160 @@
+import SwiftUI
+import SwiftData
+import UniformTypeIdentifiers
+import ClairCore
+
+public struct SettingsView: View {
+    @Environment(AppSettings.self) private var settings
+    @Environment(DownloadManager.self) private var downloads
+    @Environment(\.modelContext) private var modelContext
+
+    @Query(sort: \SubscribedChannel.name) private var subscriptions: [SubscribedChannel]
+    @Query private var history: [WatchHistoryEntry]
+    @Query private var downloadedItems: [DownloadedItem]
+
+    @State private var showImporter = false
+    @State private var statusAlert: String?
+
+    private let speedOptions: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+
+    public init() {}
+
+    public var body: some View {
+        @Bindable var bindableSettings = settings
+
+        NavigationStack {
+            Form {
+                Section("Playback") {
+                    Picker("Default Quality", selection: $bindableSettings.preferredQuality) {
+                        ForEach(VideoQualityPreference.allCases) { q in
+                            Text(q.rawValue).tag(q)
+                        }
+                    }
+
+                    Picker("Default Speed", selection: $bindableSettings.defaultPlaybackSpeed) {
+                        ForEach(speedOptions, id: \.self) { speed in
+                            Text(String(format: "%.2gx", speed)).tag(speed)
+                        }
+                    }
+
+                    Toggle("Auto-Start Picture-in-Picture", isOn: $bindableSettings.autoStartPiP)
+                    Toggle("Background Audio Playback", isOn: $bindableSettings.backgroundAudioEnabled)
+                }
+
+                Section("Content & Interface") {
+                    Toggle("Hide YouTube Shorts", isOn: $bindableSettings.hideShorts)
+                    Toggle("Return YouTube Dislike Counts", isOn: $bindableSettings.returnYouTubeDislikeEnabled)
+                }
+
+                Section {
+                    Toggle("Enable SponsorBlock", isOn: $bindableSettings.sponsorBlockEnabled)
+
+                    if settings.sponsorBlockEnabled {
+                        ForEach(SponsorCategory.allCases) { category in
+                            Picker(selection: Binding(
+                                get: { settings.action(for: category) },
+                                set: { settings.setAction($0, for: category) }
+                            )) {
+                                ForEach(SponsorAction.allCases) { action in
+                                    Text(action.rawValue).tag(action)
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Circle()
+                                        .fill(category.color)
+                                        .frame(width: 10, height: 10)
+                                    Text(category.displayName)
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text("SponsorBlock")
+                } footer: {
+                    Text("Uses privacy-preserving SHA-256 prefix lookups to skip sponsored segments, intros, and promos.")
+                }
+
+                Section("Subscriptions & Backup") {
+                    Button {
+                        showImporter = true
+                    } label: {
+                        Label("Import Subscriptions (CSV / OPML)", systemImage: "square.and.arrow.down")
+                    }
+
+                    if !subscriptions.isEmpty {
+                        let opmlString = TakeoutImporter.exportOPML(
+                            channels: subscriptions.map { ImportedChannel(id: $0.channelId, name: $0.name) }
+                        )
+                        ShareLink(
+                            item: opmlString,
+                            subject: Text("Clair Subscriptions OPML"),
+                            preview: SharePreview("Clair-Subscriptions.opml")
+                        ) {
+                            Label("Export Subscriptions (OPML)", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                }
+
+                Section {
+                    Button("Clear Watch History (\(history.count))", role: .destructive) {
+                        for entry in history { modelContext.delete(entry) }
+                        try? modelContext.save()
+                        statusAlert = "Watch history cleared."
+                    }
+                    .disabled(history.isEmpty)
+
+                    let totalBytes = DownloadManager.totalStorageBytes(for: downloadedItems)
+                    Button("Delete All Downloads (\(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)))", role: .destructive) {
+                        downloads.deleteAllDownloads(downloadedItems, in: modelContext)
+                        statusAlert = "All offline downloads deleted."
+                    }
+                    .disabled(downloadedItems.isEmpty)
+                } header: {
+                    Text("Storage & Data")
+                } footer: {
+                    Text("Clair — Watch without the noise. Everything stays on your device.")
+                }
+            }
+            .navigationTitle("Settings")
+            .fileImporter(
+                isPresented: $showImporter,
+                allowedContentTypes: [.commaSeparatedText, .xml, .plainText],
+                allowsMultipleSelection: false
+            ) { result in
+                handleImport(result)
+            }
+            .alert("Clair", isPresented: Binding(
+                get: { statusAlert != nil },
+                set: { if !$0 { statusAlert = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(statusAlert ?? "")
+            }
+        }
+    }
+
+    private func handleImport(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url) else {
+                statusAlert = "Failed to read file."
+                return
+            }
+            let imported = TakeoutImporter.parse(data: data)
+            let existing = Set(subscriptions.map(\.channelId))
+            var added = 0
+            for ch in imported where !existing.contains(ch.id) {
+                modelContext.insert(SubscribedChannel(channelId: ch.id, name: ch.name))
+                added += 1
+            }
+            try? modelContext.save()
+            statusAlert = "Imported \(added) new channel\(added == 1 ? "" : "s")."
+        case .failure(let error):
+            statusAlert = error.localizedDescription
+        }
+    }
+}
