@@ -5,7 +5,6 @@ import ClairCore
 
 public struct LibraryView: View {
     @Environment(PlayerEngine.self) private var engine
-    @Environment(DownloadManager.self) private var downloads
     @Environment(\.modelContext) private var modelContext
 
     @Query(sort: \WatchHistoryEntry.lastWatchedAt, order: .reverse) private var history: [WatchHistoryEntry]
@@ -38,25 +37,20 @@ public struct LibraryView: View {
                                     } label: {
                                         VStack(alignment: .leading, spacing: 5) {
                                             ZStack(alignment: .bottom) {
-                                                AsyncImage(url: entry.thumbnailURL) { img in
-                                                    img.resizable().scaledToFill()
-                                                } placeholder: {
+                                                CachedAsyncImage(url: entry.thumbnailURL, targetPixelSize: 468) {
                                                     Color.secondary.opacity(0.2)
                                                 }
                                                 .frame(width: 156, height: 88)
                                                 .clipped()
 
                                                 if entry.progress > 0.02 {
-                                                    GeometryReader { geo in
-                                                        VStack {
-                                                            Spacer()
-                                                            ZStack(alignment: .leading) {
-                                                                Rectangle().fill(.black.opacity(0.45))
-                                                                Rectangle().fill(.red).frame(width: geo.size.width * entry.progress)
-                                                            }
-                                                            .frame(height: 3)
-                                                        }
+                                                    ZStack(alignment: .leading) {
+                                                        Rectangle().fill(.black.opacity(0.45))
+                                                        Rectangle()
+                                                            .fill(.red)
+                                                            .scaleEffect(x: min(1, max(0, entry.progress)), y: 1, anchor: .leading)
                                                     }
+                                                    .frame(height: 3)
                                                 }
                                             }
                                             .frame(width: 156, height: 88)
@@ -204,23 +198,28 @@ public struct LibraryView: View {
         switch result {
         case .success(let urls):
             guard let url = urls.first else { return }
-            let accessed = url.startAccessingSecurityScopedResource()
-            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-
-            guard let data = try? Data(contentsOf: url) else {
-                importAlertMessage = "Could not read the selected file."
-                return
-            }
-            let imported = TakeoutImporter.parse(data: data)
             let existingIDs = Set(subscriptions.map(\.channelId))
-            var addedCount = 0
-            for ch in imported where !existingIDs.contains(ch.id) {
-                modelContext.insert(SubscribedChannel(channelId: ch.id, name: ch.name))
-                addedCount += 1
+            Task {
+                let parsed: [ImportedChannel]? = await Task.detached(priority: .userInitiated) {
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    guard let data = try? Data(contentsOf: url) else { return nil }
+                    return TakeoutImporter.parse(data: data)
+                }.value
+
+                guard let imported = parsed else {
+                    importAlertMessage = "Could not read the selected file."
+                    return
+                }
+                var addedCount = 0
+                for ch in imported where !existingIDs.contains(ch.id) {
+                    modelContext.insert(SubscribedChannel(channelId: ch.id, name: ch.name))
+                    addedCount += 1
+                }
+                try? modelContext.save()
+                let skipped = imported.count - addedCount
+                importAlertMessage = "Imported \(addedCount) channel\(addedCount == 1 ? "" : "s") (\(skipped) already subscribed)."
             }
-            try? modelContext.save()
-            let skipped = imported.count - addedCount
-            importAlertMessage = "Imported \(addedCount) channel\(addedCount == 1 ? "" : "s") (\(skipped) already subscribed)."
         case .failure(let error):
             importAlertMessage = "Import failed: \(error.localizedDescription)"
         }
@@ -239,9 +238,7 @@ struct WatchHistoryListView: View {
                     engine.play(video: entry.videoSummary, expand: true)
                 } label: {
                     HStack(spacing: 12) {
-                        AsyncImage(url: entry.thumbnailURL) { img in
-                            img.resizable().scaledToFill()
-                        } placeholder: {
+                        CachedAsyncImage(url: entry.thumbnailURL, targetPixelSize: 336) {
                             Color.secondary.opacity(0.2)
                         }
                         .frame(width: 112, height: 63)
@@ -319,7 +316,8 @@ struct DownloadsListView: View {
                             engine.playOffline(item: item, expand: true)
                         } label: {
                             HStack(spacing: 12) {
-                                if let data = item.thumbnailData, let img = UIImage(data: data) {
+                                if let data = item.thumbnailData,
+                                   let img = ImageCache.shared.decodedImage(forKey: "dl-\(item.videoId)", data: data, targetPixelSize: 288) {
                                     Image(uiImage: img)
                                         .resizable()
                                         .scaledToFill()
@@ -362,18 +360,17 @@ struct PlaylistDetailView: View {
     @Environment(\.modelContext) private var modelContext
 
     var body: some View {
+        let sorted = playlist.sortedItems
         List {
-            if playlist.sortedItems.isEmpty {
+            if sorted.isEmpty {
                 ContentUnavailableView("Empty Playlist", systemImage: "music.note.list", description: Text("Save videos from the player to add them here."))
             } else {
-                ForEach(playlist.sortedItems) { item in
+                ForEach(sorted) { item in
                     Button {
                         engine.play(video: item.videoSummary, expand: true)
                     } label: {
                         HStack(spacing: 12) {
-                            AsyncImage(url: item.videoSummary.bestThumbnailURL) { img in
-                                img.resizable().scaledToFill()
-                            } placeholder: {
+                            CachedAsyncImage(url: item.videoSummary.bestThumbnailURL, targetPixelSize: 288) {
                                 Color.secondary.opacity(0.2)
                             }
                             .frame(width: 96, height: 54)
@@ -431,9 +428,7 @@ struct SubscriptionsListView: View {
                         )
                     } label: {
                         HStack(spacing: 12) {
-                            AsyncImage(url: sub.avatarURL) { img in
-                                img.resizable().scaledToFill()
-                            } placeholder: {
+                            CachedAsyncImage(url: sub.avatarURL, targetPixelSize: 120) {
                                 Circle().fill(.secondary.opacity(0.25))
                             }
                             .frame(width: 40, height: 40)

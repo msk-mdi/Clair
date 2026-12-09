@@ -176,7 +176,7 @@ public final class DownloadedItem {
     public var mediaKindRaw: String
     public var qualityLabel: String
     public var fileSizeBytes: Int64
-    public var thumbnailData: Data?
+    @Attribute(.externalStorage) public var thumbnailData: Data?
     public var downloadedAt: Date
 
     public init(
@@ -213,20 +213,9 @@ public final class DownloadedItem {
         ByteCountFormatter.string(fromByteCount: fileSizeBytes, countStyle: .file)
     }
 
-    public var localFileURL: URL? {
-        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            return nil
-        }
-        return base.appendingPathComponent(localRelativePath)
-    }
+    private static let appSupportURL: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
 
-    public var videoSummary: VideoSummary {
-        VideoSummary(
-            id: videoId,
-            title: title,
-            channelId: channelId,
-            channelName: channelName,
-            durationSeconds: durationSeconds > 0 ? durationSeconds : nil
-        )
+    public var localFileURL: URL? {
+        Self.appSupportURL?.appendingPathComponent(localRelativePath)
     }
 }

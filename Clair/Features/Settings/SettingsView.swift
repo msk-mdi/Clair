@@ -82,11 +82,9 @@ public struct SettingsView: View {
                     }
 
                     if !subscriptions.isEmpty {
-                        let opmlString = TakeoutImporter.exportOPML(
-                            channels: subscriptions.map { ImportedChannel(id: $0.channelId, name: $0.name) }
-                        )
+                        let channels = subscriptions.map { ImportedChannel(id: $0.channelId, name: $0.name) }
                         ShareLink(
-                            item: opmlString,
+                            item: OPMLExportDocument(channels: channels),
                             subject: Text("Clair Subscriptions OPML"),
                             preview: SharePreview("Clair-Subscriptions.opml")
                         ) {
@@ -138,23 +136,39 @@ public struct SettingsView: View {
         switch result {
         case .success(let urls):
             guard let url = urls.first else { return }
-            let accessed = url.startAccessingSecurityScopedResource()
-            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else {
-                statusAlert = "Failed to read file."
-                return
-            }
-            let imported = TakeoutImporter.parse(data: data)
             let existing = Set(subscriptions.map(\.channelId))
-            var added = 0
-            for ch in imported where !existing.contains(ch.id) {
-                modelContext.insert(SubscribedChannel(channelId: ch.id, name: ch.name))
-                added += 1
+            Task {
+                let parsed: [ImportedChannel]? = await Task.detached(priority: .userInitiated) {
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    guard let data = try? Data(contentsOf: url) else { return nil }
+                    return TakeoutImporter.parse(data: data)
+                }.value
+
+                guard let imported = parsed else {
+                    statusAlert = "Failed to read file."
+                    return
+                }
+                var added = 0
+                for ch in imported where !existing.contains(ch.id) {
+                    modelContext.insert(SubscribedChannel(channelId: ch.id, name: ch.name))
+                    added += 1
+                }
+                try? modelContext.save()
+                statusAlert = "Imported \(added) new channel\(added == 1 ? "" : "s")."
             }
-            try? modelContext.save()
-            statusAlert = "Imported \(added) new channel\(added == 1 ? "" : "s")."
         case .failure(let error):
             statusAlert = error.localizedDescription
+        }
+    }
+}
+
+private struct OPMLExportDocument: Transferable {
+    let channels: [ImportedChannel]
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .xml) { doc in
+            Data(TakeoutImporter.exportOPML(channels: doc.channels).utf8)
         }
     }
 }

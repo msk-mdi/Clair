@@ -1,6 +1,5 @@
 import SwiftUI
 import SwiftData
-import ClairCore
 
 @main
 struct ClairApp: App {
@@ -11,6 +10,10 @@ struct ClairApp: App {
     let modelContainer: ModelContainer
 
     init() {
+        URLCache.shared = URLCache(
+            memoryCapacity: 50 * 1024 * 1024,
+            diskCapacity: 200 * 1024 * 1024
+        )
         do {
             modelContainer = try ModelContainer(
                 for: SubscribedChannel.self,

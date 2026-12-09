@@ -433,4 +433,175 @@ final class ClairCoreTests: XCTestCase {
         XCTAssertEqual(page.videos[0].durationSeconds, 862)
         XCTAssertEqual(page.videos[0].viewCountText, "98K views")
     }
+
+    // MARK: - Performance Audit Additions
+
+    func testInnerTubeParsersSkipsNonContentSubtreesAndExtractsVisitorData() throws {
+        let json = """
+        {
+          "responseContext": {
+            "visitorData": "CgtWT19URVNUX1ZECg%3D%3D",
+            "videoRenderer": { "videoId": "SHOULD_BE_SKIPPED", "title": { "simpleText": "Noise" } }
+          },
+          "topbar": {
+            "videoRenderer": { "videoId": "TOPBAR_NOISE", "title": { "simpleText": "Noise" } }
+          },
+          "contents": {
+            "videoRenderer": {
+              "videoId": "realVid1",
+              "title": { "simpleText": "Real Content" }
+            }
+          }
+        }
+        """
+        let root = try InnerTubeParsers.parseJSONRoot(from: Data(json.utf8))
+        XCTAssertEqual(InnerTubeParsers.extractVisitorData(from: root), "CgtWT19URVNUX1ZECg%3D%3D")
+        let page = try InnerTubeParsers.parseBrowse(root: root)
+        XCTAssertEqual(page.videos.map(\.id), ["realVid1"])
+    }
+
+    func testChannelRSSConcurrentParsingIsThreadSafe() async {
+        let xml = Data("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <yt:videoId>vidConcurrent</yt:videoId>
+            <yt:channelId>UCconcurrent</yt:channelId>
+            <title>Concurrent Entry</title>
+            <author><name>Channel</name></author>
+            <published>2026-12-01T14:00:00+00:00</published>
+          </entry>
+        </feed>
+        """.utf8)
+
+        let counts = await withTaskGroup(of: Int.self) { group in
+            for _ in 0..<16 {
+                group.addTask {
+                    ChannelRSSClient.parseAtomFeed(data: xml).count
+                }
+            }
+            var total = 0
+            for await c in group { total += c }
+            return total
+        }
+        XCTAssertEqual(counts, 16)
+    }
+
+    func testChannelRSSCacheTTLAndETag304() async throws {
+        let xml = Data("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <yt:videoId>cachedVid1</yt:videoId>
+            <yt:channelId>UCcacheTest</yt:channelId>
+            <title>Cached Entry</title>
+            <author><name>Cache Channel</name></author>
+            <published>2026-12-01T14:00:00+00:00</published>
+          </entry>
+        </feed>
+        """.utf8)
+
+        let state = MockURLProtocolState()
+        MockRSSURLProtocol.handler = { request in
+            let count = state.increment()
+            if count == 1 {
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 200,
+                    httpVersion: nil,
+                    headerFields: ["ETag": "\"v1-etag\""]
+                )!
+                return (response, xml)
+            } else {
+                state.recordIfNoneMatch(request.value(forHTTPHeaderField: "If-None-Match"))
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 304,
+                    httpVersion: nil,
+                    headerFields: ["ETag": "\"v1-etag\""]
+                )!
+                return (response, Data())
+            }
+        }
+        defer { MockRSSURLProtocol.handler = nil }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockRSSURLProtocol.self]
+        let client = ChannelRSSClient(session: URLSession(configuration: config), cacheTTL: 300)
+
+        // 1st call hits network
+        let first = try await client.fetchChannelVideos(channelId: "UCcacheTest")
+        XCTAssertEqual(first.map(\.id), ["cachedVid1"])
+        XCTAssertEqual(state.requestCount, 1)
+
+        // 2nd call within TTL serves from cache without hitting network
+        let second = try await client.fetchChannelVideos(channelId: "UCcacheTest")
+        XCTAssertEqual(second.map(\.id), ["cachedVid1"])
+        XCTAssertEqual(state.requestCount, 1)
+
+        // Forced refresh sends If-None-Match and reuses cached videos on 304
+        let third = try await client.fetchChannelVideos(channelId: "UCcacheTest", forceRefresh: true)
+        XCTAssertEqual(third.map(\.id), ["cachedVid1"])
+        XCTAssertEqual(state.requestCount, 2)
+        XCTAssertEqual(state.lastIfNoneMatch, "\"v1-etag\"")
+    }
+
+    func testSponsorBlockPrefixLengths() {
+        XCTAssertEqual(SponsorBlockClient.sha256Prefix(for: "dQw4w9WgXcQ", length: 4), "5f6b")
+        XCTAssertEqual(SponsorBlockClient.sha256Prefix(for: "dQw4w9WgXcQ", length: 5), "5f6b0")
+        XCTAssertEqual(SponsorBlockClient.sha256Prefix(for: "dQw4w9WgXcQ", length: 0), "")
+    }
+}
+
+private final class MockURLProtocolState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _requestCount = 0
+    private var _lastIfNoneMatch: String?
+
+    var requestCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return _requestCount
+    }
+
+    var lastIfNoneMatch: String? {
+        lock.lock(); defer { lock.unlock() }
+        return _lastIfNoneMatch
+    }
+
+    func increment() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        _requestCount += 1
+        return _requestCount
+    }
+
+    func recordIfNoneMatch(_ value: String?) {
+        lock.lock(); defer { lock.unlock() }
+        _lastIfNoneMatch = value
+    }
+}
+
+private final class MockRSSURLProtocol: URLProtocol {
+    static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let handler = Self.handler else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        do {
+            let (response, data) = try handler(request)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if !data.isEmpty {
+                client?.urlProtocol(self, didLoad: data)
+            }
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
 }

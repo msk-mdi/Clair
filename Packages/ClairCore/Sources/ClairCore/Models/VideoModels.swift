@@ -75,8 +75,7 @@ public struct VideoChapter: Sendable, Codable, Identifiable, Hashable {
     }
 }
 
-public struct MediaStream: Sendable, Codable, Identifiable, Hashable {
-    public var id: String { "\(itag)-\(url.absoluteString.hashValue)" }
+public struct MediaStream: Sendable, Codable, Hashable {
     public let itag: Int
     public let url: URL
     public let mimeType: String
@@ -84,7 +83,6 @@ public struct MediaStream: Sendable, Codable, Identifiable, Hashable {
     public let height: Int?
     public let bitrate: Int?
     public let isAudioOnly: Bool
-    public let isProgressive: Bool
 
     public init(
         itag: Int,
@@ -93,8 +91,7 @@ public struct MediaStream: Sendable, Codable, Identifiable, Hashable {
         qualityLabel: String? = nil,
         height: Int? = nil,
         bitrate: Int? = nil,
-        isAudioOnly: Bool = false,
-        isProgressive: Bool = false
+        isAudioOnly: Bool = false
     ) {
         self.itag = itag
         self.url = url
@@ -103,7 +100,6 @@ public struct MediaStream: Sendable, Codable, Identifiable, Hashable {
         self.height = height
         self.bitrate = bitrate
         self.isAudioOnly = isAudioOnly
-        self.isProgressive = isProgressive
     }
 }
 
@@ -221,7 +217,6 @@ public struct VideoDetails: Sendable, Codable, Identifiable, Hashable {
     public let viewCountText: String?
     public let publishedText: String?
     public let description: String
-    public let likeCount: Int?
     public let isLive: Bool
     public let chapters: [VideoChapter]
     public let relatedVideos: [VideoSummary]
@@ -239,7 +234,6 @@ public struct VideoDetails: Sendable, Codable, Identifiable, Hashable {
         viewCountText: String? = nil,
         publishedText: String? = nil,
         description: String = "",
-        likeCount: Int? = nil,
         isLive: Bool = false,
         chapters: [VideoChapter] = [],
         relatedVideos: [VideoSummary] = []
@@ -256,7 +250,6 @@ public struct VideoDetails: Sendable, Codable, Identifiable, Hashable {
         self.viewCountText = viewCountText
         self.publishedText = publishedText
         self.description = description
-        self.likeCount = likeCount
         self.isLive = isLive
         self.chapters = chapters
         self.relatedVideos = relatedVideos
@@ -276,7 +269,6 @@ public struct VideoDetails: Sendable, Codable, Identifiable, Hashable {
             viewCountText: viewCountText ?? next.viewCountText,
             publishedText: next.publishedText ?? publishedText,
             description: description,
-            likeCount: next.likeCount ?? likeCount,
             isLive: isLive,
             chapters: next.chapters.isEmpty ? chapters : next.chapters,
             relatedVideos: next.relatedVideos.isEmpty ? relatedVideos : next.relatedVideos
@@ -306,7 +298,6 @@ public struct NextMetadata: Sendable, Codable, Hashable {
     public let subscriberCountText: String?
     public let viewCountText: String?
     public let publishedText: String?
-    public let likeCount: Int?
     public let chapters: [VideoChapter]
     public let relatedVideos: [VideoSummary]
 
@@ -316,7 +307,6 @@ public struct NextMetadata: Sendable, Codable, Hashable {
         subscriberCountText: String? = nil,
         viewCountText: String? = nil,
         publishedText: String? = nil,
-        likeCount: Int? = nil,
         chapters: [VideoChapter] = [],
         relatedVideos: [VideoSummary] = []
     ) {
@@ -325,7 +315,6 @@ public struct NextMetadata: Sendable, Codable, Hashable {
         self.subscriberCountText = subscriberCountText
         self.viewCountText = viewCountText
         self.publishedText = publishedText
-        self.likeCount = likeCount
         self.chapters = chapters
         self.relatedVideos = relatedVideos
     }
@@ -353,40 +342,6 @@ public struct ChannelSummary: Sendable, Codable, Identifiable, Hashable {
         self.avatarURL = avatarURL
         self.subscriberCountText = subscriberCountText
         self.descriptionSnippet = descriptionSnippet
-    }
-}
-
-public struct ChannelDetails: Sendable, Codable, Identifiable, Hashable {
-    public let id: String
-    public let name: String
-    public let handle: String?
-    public let avatarURL: URL?
-    public let bannerURL: URL?
-    public let subscriberCountText: String?
-    public let description: String?
-    public let videos: [VideoSummary]
-    public let continuationToken: String?
-
-    public init(
-        id: String,
-        name: String,
-        handle: String? = nil,
-        avatarURL: URL? = nil,
-        bannerURL: URL? = nil,
-        subscriberCountText: String? = nil,
-        description: String? = nil,
-        videos: [VideoSummary] = [],
-        continuationToken: String? = nil
-    ) {
-        self.id = id
-        self.name = name
-        self.handle = handle
-        self.avatarURL = avatarURL
-        self.bannerURL = bannerURL
-        self.subscriberCountText = subscriberCountText
-        self.description = description
-        self.videos = videos
-        self.continuationToken = continuationToken
     }
 }
 

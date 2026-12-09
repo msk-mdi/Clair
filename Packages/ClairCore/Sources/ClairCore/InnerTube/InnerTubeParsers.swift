@@ -30,12 +30,45 @@ public enum InnerTubeParsers {
         "playerAds"
     ]
 
-    // MARK: - /player
+    private static let skippedTraversalKeys: Set<String> = [
+        "responseContext",
+        "topbar",
+        "microformat",
+        "frameworkUpdates",
+        "loggingDirectives",
+        "trackingParams",
+        "clickTrackingParams",
+        "playerConfig",
+        "attestation"
+    ]
 
-    public static func parsePlayer(data: Data) throws -> (VideoDetails, PlaybackStreams) {
+    private static let chapterRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"(?m)^\s*(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s*[-–—:|]?\s+(.+?)\s*$"#
+    )
+
+    internal static func parseJSONRoot(from data: Data) throws -> [String: Any] {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw InnerTubeError.decodingFailed("Expected root JSON object")
         }
+        return root
+    }
+
+    internal static func extractVisitorData(from root: [String: Any]) -> String? {
+        guard let ctx = root["responseContext"] as? [String: Any],
+              let vd = ctx["visitorData"] as? String,
+              !vd.isEmpty else {
+            return nil
+        }
+        return vd
+    }
+
+    // MARK: - /player
+
+    public static func parsePlayer(data: Data) throws -> (VideoDetails, PlaybackStreams) {
+        try parsePlayer(root: try parseJSONRoot(from: data))
+    }
+
+    internal static func parsePlayer(root: [String: Any]) throws -> (VideoDetails, PlaybackStreams) {
 
         if let playability = root["playabilityStatus"] as? [String: Any] {
             let status = playability["status"] as? String ?? "UNKNOWN"
@@ -92,7 +125,7 @@ public enum InnerTubeParsers {
 
         if let formats = dict["formats"] as? [[String: Any]] {
             for item in formats {
-                if let stream = parseStream(item, isProgressive: true) {
+                if let stream = parseStream(item) {
                     progressive.append(stream)
                 }
             }
@@ -100,7 +133,7 @@ public enum InnerTubeParsers {
 
         if let adaptive = dict["adaptiveFormats"] as? [[String: Any]] {
             for item in adaptive {
-                if let stream = parseStream(item, isProgressive: false) {
+                if let stream = parseStream(item) {
                     if stream.isAudioOnly {
                         adaptiveAudio.append(stream)
                     } else {
@@ -118,7 +151,7 @@ public enum InnerTubeParsers {
         )
     }
 
-    private static func parseStream(_ item: [String: Any], isProgressive: Bool) -> MediaStream? {
+    private static func parseStream(_ item: [String: Any]) -> MediaStream? {
         guard let urlStr = item["url"] as? String, let url = URL(string: urlStr) else {
             return nil
         }
@@ -136,24 +169,23 @@ public enum InnerTubeParsers {
             qualityLabel: qualityLabel,
             height: height,
             bitrate: bitrate,
-            isAudioOnly: isAudio,
-            isProgressive: isProgressive
+            isAudioOnly: isAudio
         )
     }
 
     // MARK: - /next
 
     public static func parseNext(data: Data) throws -> NextMetadata {
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw InnerTubeError.decodingFailed("Expected root JSON object")
-        }
+        try parseNext(root: try parseJSONRoot(from: data))
+    }
+
+    internal static func parseNext(root: [String: Any]) throws -> NextMetadata {
 
         var channelId: String?
         var channelAvatarURL: URL?
         var subscriberCountText: String?
         var viewCountText: String?
         var publishedText: String?
-        var likeCount: Int?
         var chapters: [VideoChapter] = []
         var relatedVideos: [VideoSummary] = []
 
@@ -167,7 +199,6 @@ public enum InnerTubeParsers {
                         viewCountText = extractText(vc["shortViewCount"]) ?? extractText(vc["viewCount"])
                     }
                     publishedText = extractText(primaryInfo["dateText"]) ?? extractText(primaryInfo["relativeDateText"])
-                    likeCount = extractLikeCount(from: primaryInfo)
                 }
                 if let secondaryInfo = block["videoSecondaryInfoRenderer"] as? [String: Any],
                    let owner = (secondaryInfo["owner"] as? [String: Any])?["videoOwnerRenderer"] as? [String: Any] {
@@ -182,7 +213,7 @@ public enum InnerTubeParsers {
             for item in secondaryResults {
                 if containsAdRenderer(item) { continue }
                 if let compact = item["compactVideoRenderer"] as? [String: Any],
-                   let video = parseVideoRenderer(compact, isShortHint: false) {
+                   let video = parseVideoRenderer(compact) {
                     relatedVideos.append(video)
                 } else if let lockup = item["lockupViewModel"] as? [String: Any],
                           let video = parseLockupViewModel(lockup) {
@@ -202,7 +233,6 @@ public enum InnerTubeParsers {
             subscriberCountText: subscriberCountText,
             viewCountText: viewCountText,
             publishedText: publishedText,
-            likeCount: likeCount,
             chapters: chapters,
             relatedVideos: relatedVideos
         )
@@ -211,9 +241,10 @@ public enum InnerTubeParsers {
     // MARK: - /search
 
     public static func parseSearch(data: Data) throws -> SearchPage {
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw InnerTubeError.decodingFailed("Expected root JSON object")
-        }
+        try parseSearch(root: try parseJSONRoot(from: data))
+    }
+
+    internal static func parseSearch(root: [String: Any]) throws -> SearchPage {
 
         var items: [SearchItem] = []
         var continuation: String?
@@ -225,9 +256,10 @@ public enum InnerTubeParsers {
     // MARK: - /browse
 
     public static func parseBrowse(data: Data) throws -> BrowsePage {
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw InnerTubeError.decodingFailed("Expected root JSON object")
-        }
+        try parseBrowse(root: try parseJSONRoot(from: data))
+    }
+
+    internal static func parseBrowse(root: [String: Any]) throws -> BrowsePage {
 
         var videos: [VideoSummary] = []
         var continuation: String?
@@ -273,8 +305,7 @@ public enum InnerTubeParsers {
     // MARK: - Description Chapters
 
     public static func extractChaptersFromDescription(_ description: String) -> [VideoChapter] {
-        let pattern = #"(?m)^\s*(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s*[-–—:|]?\s+(.+?)\s*$"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        guard let regex = chapterRegex else { return [] }
         let nsRange = NSRange(description.startIndex..<description.endIndex, in: description)
         let matches = regex.matches(in: description, range: nsRange)
 
@@ -306,6 +337,12 @@ public enum InnerTubeParsers {
     // MARK: - Recursive Traversal Helpers
 
     private static func containsAdRenderer(_ dict: [String: Any]) -> Bool {
+        if dict.count < adRendererKeys.count {
+            for key in dict.keys {
+                if adRendererKeys.contains(key) { return true }
+            }
+            return false
+        }
         for key in adRendererKeys {
             if dict[key] != nil { return true }
         }
@@ -323,7 +360,7 @@ public enum InnerTubeParsers {
         if containsAdRenderer(dict) { return }
 
         if let videoDict = dict["videoRenderer"] as? [String: Any],
-           let video = parseVideoRenderer(videoDict, isShortHint: false) {
+           let video = parseVideoRenderer(videoDict) {
             items.append(.video(video))
             return
         }
@@ -352,7 +389,7 @@ public enum InnerTubeParsers {
         }
 
         for (key, value) in dict {
-            if adRendererKeys.contains(key) { continue }
+            if adRendererKeys.contains(key) || skippedTraversalKeys.contains(key) { continue }
             collectSearchItems(from: value, items: &items, continuation: &continuation)
         }
     }
@@ -368,7 +405,7 @@ public enum InnerTubeParsers {
         if containsAdRenderer(dict) { return }
 
         if let videoDict = dict["videoRenderer"] as? [String: Any] ?? dict["gridVideoRenderer"] as? [String: Any],
-           let video = parseVideoRenderer(videoDict, isShortHint: false) {
+           let video = parseVideoRenderer(videoDict) {
             videos.append(video)
             return
         }
@@ -392,12 +429,12 @@ public enum InnerTubeParsers {
         }
 
         for (key, value) in dict {
-            if adRendererKeys.contains(key) { continue }
+            if adRendererKeys.contains(key) || skippedTraversalKeys.contains(key) { continue }
             collectBrowseVideos(from: value, videos: &videos, continuation: &continuation)
         }
     }
 
-    private static func parseVideoRenderer(_ dict: [String: Any], isShortHint: Bool) -> VideoSummary? {
+    private static func parseVideoRenderer(_ dict: [String: Any]) -> VideoSummary? {
         guard let videoId = dict["videoId"] as? String, !videoId.isEmpty else { return nil }
         let title = extractText(dict["title"]) ?? "Untitled"
         let ownerRuns = ((dict["ownerText"] as? [String: Any])?["runs"] as? [[String: Any]])
@@ -412,7 +449,7 @@ public enum InnerTubeParsers {
         let viewCountText = extractText(dict["shortViewCountText"]) ?? extractText(dict["viewCountText"])
         let publishedText = extractText(dict["publishedTimeText"])
 
-        var isShort = isShortHint
+        var isShort = false
         var isLive = false
         if let webURL = (((dict["navigationEndpoint"] as? [String: Any])?["commandMetadata"] as? [String: Any])?["webCommandMetadata"] as? [String: Any])?["url"] as? String,
            webURL.contains("/shorts/") {
@@ -584,22 +621,6 @@ public enum InnerTubeParsers {
         return result
             .sorted { $0.startSeconds < $1.startSeconds }
             .filter { seenStarts.insert(Int($0.startSeconds)).inserted }
-    }
-
-    private static func extractLikeCount(from primaryInfo: [String: Any]) -> Int? {
-        var found: Int?
-        func walk(_ node: Any) {
-            if found != nil { return }
-            if let arr = node as? [Any] { arr.forEach(walk); return }
-            guard let dict = node as? [String: Any] else { return }
-            if let count = dict["likeCount"] as? Int {
-                found = count
-                return
-            }
-            for (_, v) in dict { walk(v) }
-        }
-        walk(primaryInfo)
-        return found
     }
 
     private static func extractContinuationToken(from dict: [String: Any]) -> String? {
