@@ -1,0 +1,82 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    name: Test & Build Unsigned IPA
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run ClairCore unit tests
+        run: swift test --package-path Packages/ClairCore
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Archive Release iOS app (unsigned)
+        run: |
+          xcodebuild \
+            -project Clair.xcodeproj \
+            -scheme Clair \
+            -sdk iphoneos \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/build/Clair.xcarchive" \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="$PWD/build/Clair.xcarchive/Products/Applications/Clair.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Error: Clair.app not found at $APP_PATH"
+            exit 1
+          fi
+          mkdir -p "$PWD/build/Payload"
+          cp -R "$APP_PATH" "$PWD/build/Payload/Clair.app"
+          (cd "$PWD/build" && zip -qr "Clair.ipa" Payload)
+          ls -lh "$PWD/build/Clair.ipa"
+
+      - name: Upload Clair.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clair-ipa
+          path: build/Clair.ipa
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/Clair.ipa --clobber
+          else
+            gh release create "$TAG" build/Clair.ipa \
+              --title "Clair $TAG" \
+              --generate-notes
+          fi
