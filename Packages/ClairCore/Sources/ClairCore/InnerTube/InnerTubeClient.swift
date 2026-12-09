@@ -12,57 +12,40 @@ public actor InnerTubeClient {
         self.session = session
     }
 
+    private enum PlayerAttemptOutcome: Sendable {
+        case verified(VideoDetails, PlaybackStreams)
+        case unverified(VideoDetails, PlaybackStreams)
+        case failed(Error)
+    }
+
     public func fetchPlayer(videoId: String) async throws -> (VideoDetails, PlaybackStreams) {
-        // ANDROID includes a fully readable progressive itag=18 in only ~half of its responses (seemingly at random),
-        // so it is retried a few times before falling back to clients whose streams cut off after ~1 minute.
-        let profiles: [InnerTubeClientProfile] = Array(repeating: .android, count: 5) + [.androidVR, .tvEmbedded, .ios]
         var lastError: Error = InnerTubeError.unplayable(status: "UNKNOWN", reason: "No playable stream found.")
         var unverifiedFallback: (VideoDetails, PlaybackStreams)?
 
-        for profile in profiles {
-            do {
-                let playerVisitorData = profile.sendsVisitorDataToPlayer ? visitorData : nil
-                let body: [String: Any] = [
-                    "context": profile.contextDictionary(visitorData: playerVisitorData),
-                    "videoId": videoId,
-                    "contentCheckOk": true,
-                    "racyCheckOk": true
-                ]
-                let data = try await post(endpoint: "player", body: body, profile: profile, includeVisitorData: profile.sendsVisitorDataToPlayer)
-                captureVisitorData(from: data)
-                let (details, rawStreams) = try InnerTubeParsers.parsePlayer(data: data)
-                innerTubeLogger.notice("Profile \(profile.clientName, privacy: .public) parsed: hls=\(rawStreams.hlsManifestURL != nil) prog=\(rawStreams.progressiveFormats.count) adaptiveVideo=\(rawStreams.adaptiveVideoFormats.count) adaptiveAudio=\(rawStreams.adaptiveAudioFormats.count)")
+        // ANDROID includes a fully readable progressive itag=18 in only ~half of its responses (seemingly at random).
+        // Batch 2 concurrent ANDROID attempts at a time (up to 5 total) to cut median startup latency before falling back.
+        let androidBatches = [2, 2, 1]
+        for batchSize in androidBatches {
+            if let verified = await runParallelPlayerBatch(
+                videoId: videoId,
+                profile: .android,
+                count: batchSize,
+                unverifiedFallback: &unverifiedFallback,
+                lastError: &lastError
+            ) {
+                return verified
+            }
+        }
 
-                // Verify HLS manifest if present
-                if let hls = rawStreams.hlsManifestURL,
-                   await isStreamReachable(url: hls, userAgent: profile.userAgent) {
-                    innerTubeLogger.notice("Selected \(profile.clientName, privacy: .public) HLS stream")
-                    return (details, rawStreams.with(hlsManifestURL: hls, userAgent: profile.userAgent))
+        for profile in [InnerTubeClientProfile.androidVR, .tvEmbedded, .ios] {
+            switch await attemptPlayer(videoId: videoId, profile: profile) {
+            case .verified(let details, let streams):
+                return (details, streams)
+            case .unverified(let details, let streams):
+                if unverifiedFallback == nil {
+                    unverifiedFallback = (details, streams)
                 }
-
-                // Prefer adaptive H.264 video + M4A audio (played merged) for HD, when it passes the mid-file probe.
-                if let video = rawStreams.adaptiveMP4VideoStream(maxHeight: nil),
-                   let audio = rawStreams.bestAudioStream,
-                   await isStreamReachable(url: video.url, userAgent: profile.userAgent),
-                   await isStreamReachable(url: audio.url, userAgent: profile.userAgent) {
-                    innerTubeLogger.notice("Selected \(profile.clientName, privacy: .public) adaptive streams video itag=\(video.itag) audio itag=\(audio.itag)")
-                    return (details, rawStreams.with(hlsManifestURL: nil, userAgent: profile.userAgent))
-                }
-
-                // Otherwise verify best progressive MP4 stream
-                if let prog = rawStreams.bestProgressiveStream,
-                   await isStreamReachable(url: prog.url, userAgent: profile.userAgent) {
-                    innerTubeLogger.notice("Selected \(profile.clientName, privacy: .public) progressive stream itag=\(prog.itag) mime=\(prog.mimeType, privacy: .public)")
-                    // Adaptive streams failed the probe above: drop them so the player doesn't pick a stream that stalls mid-video.
-                    return (details, PlaybackStreams(progressiveFormats: rawStreams.progressiveFormats, userAgent: profile.userAgent))
-                }
-
-                // Keep first non-empty result as last-resort fallback if network probe is inconclusive
-                if unverifiedFallback == nil && (rawStreams.primaryVideoURL != nil || rawStreams.bestAudioStream != nil) {
-                    unverifiedFallback = (details, rawStreams.with(hlsManifestURL: rawStreams.hlsManifestURL, userAgent: profile.userAgent))
-                }
-            } catch {
-                innerTubeLogger.error("Profile \(profile.clientName, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            case .failed(let error):
                 lastError = error
             }
         }
@@ -71,6 +54,109 @@ public actor InnerTubeClient {
             return fallback
         }
         throw lastError
+    }
+
+    private func runParallelPlayerBatch(
+        videoId: String,
+        profile: InnerTubeClientProfile,
+        count: Int,
+        unverifiedFallback: inout (VideoDetails, PlaybackStreams)?,
+        lastError: inout Error
+    ) async -> (VideoDetails, PlaybackStreams)? {
+        if count <= 1 {
+            switch await attemptPlayer(videoId: videoId, profile: profile) {
+            case .verified(let details, let streams):
+                return (details, streams)
+            case .unverified(let details, let streams):
+                if unverifiedFallback == nil { unverifiedFallback = (details, streams) }
+            case .failed(let error):
+                lastError = error
+            }
+            return nil
+        }
+
+        return await withTaskGroup(of: PlayerAttemptOutcome.self) { group in
+            for _ in 0..<count {
+                group.addTask {
+                    await self.attemptPlayer(videoId: videoId, profile: profile)
+                }
+            }
+            while let outcome = await group.next() {
+                switch outcome {
+                case .verified(let details, let streams):
+                    group.cancelAll()
+                    return (details, streams)
+                case .unverified(let details, let streams):
+                    if unverifiedFallback == nil {
+                        unverifiedFallback = (details, streams)
+                    }
+                case .failed(let error):
+                    lastError = error
+                }
+            }
+            return nil
+        }
+    }
+
+    private func attemptPlayer(videoId: String, profile: InnerTubeClientProfile) async -> PlayerAttemptOutcome {
+        do {
+            let playerVisitorData = profile.sendsVisitorDataToPlayer ? visitorData : nil
+            let body: [String: Any] = [
+                "context": profile.contextDictionary(visitorData: playerVisitorData),
+                "videoId": videoId,
+                "contentCheckOk": true,
+                "racyCheckOk": true
+            ]
+            let data = try await post(endpoint: "player", body: body, profile: profile, includeVisitorData: profile.sendsVisitorDataToPlayer)
+            let root = try InnerTubeParsers.parseJSONRoot(from: data)
+            captureVisitorData(from: root)
+            let (details, rawStreams) = try InnerTubeParsers.parsePlayer(root: root)
+            innerTubeLogger.notice("Profile \(profile.clientName, privacy: .public) parsed: hls=\(rawStreams.hlsManifestURL != nil) prog=\(rawStreams.progressiveFormats.count) adaptiveVideo=\(rawStreams.adaptiveVideoFormats.count) adaptiveAudio=\(rawStreams.adaptiveAudioFormats.count)")
+
+            // Verify HLS manifest if present
+            if let hls = rawStreams.hlsManifestURL,
+               await isStreamReachable(url: hls, userAgent: profile.userAgent) {
+                innerTubeLogger.notice("Selected \(profile.clientName, privacy: .public) HLS stream")
+                return .verified(details, rawStreams.with(hlsManifestURL: hls, userAgent: profile.userAgent))
+            }
+
+            // Probe adaptive video + audio concurrently (and progressive concurrently if available)
+            let adaptiveVideo = rawStreams.adaptiveMP4VideoStream(maxHeight: nil)
+            let adaptiveAudio = rawStreams.bestAudioStream
+            let progressive = rawStreams.bestProgressiveStream
+
+            if let video = adaptiveVideo, let audio = adaptiveAudio {
+                async let videoOK = isStreamReachable(url: video.url, userAgent: profile.userAgent)
+                async let audioOK = isStreamReachable(url: audio.url, userAgent: profile.userAgent)
+                async let progOK: Bool = {
+                    guard let prog = progressive else { return false }
+                    return await self.isStreamReachable(url: prog.url, userAgent: profile.userAgent)
+                }()
+
+                let (vReachable, aReachable) = await (videoOK, audioOK)
+                if vReachable && aReachable {
+                    innerTubeLogger.notice("Selected \(profile.clientName, privacy: .public) adaptive streams video itag=\(video.itag) audio itag=\(audio.itag)")
+                    return .verified(details, rawStreams.with(hlsManifestURL: nil, userAgent: profile.userAgent))
+                }
+                if let prog = progressive, await progOK {
+                    innerTubeLogger.notice("Selected \(profile.clientName, privacy: .public) progressive stream itag=\(prog.itag) mime=\(prog.mimeType, privacy: .public)")
+                    // Adaptive streams failed the probe above: drop them so the player doesn't pick a stream that stalls mid-video.
+                    return .verified(details, PlaybackStreams(progressiveFormats: rawStreams.progressiveFormats, userAgent: profile.userAgent))
+                }
+            } else if let prog = progressive,
+                      await isStreamReachable(url: prog.url, userAgent: profile.userAgent) {
+                innerTubeLogger.notice("Selected \(profile.clientName, privacy: .public) progressive stream itag=\(prog.itag) mime=\(prog.mimeType, privacy: .public)")
+                return .verified(details, PlaybackStreams(progressiveFormats: rawStreams.progressiveFormats, userAgent: profile.userAgent))
+            }
+
+            if rawStreams.primaryVideoURL != nil || rawStreams.bestAudioStream != nil {
+                return .unverified(details, rawStreams.with(hlsManifestURL: rawStreams.hlsManifestURL, userAgent: profile.userAgent))
+            }
+            return .failed(InnerTubeError.unplayable(status: "UNKNOWN", reason: "No playable stream found."))
+        } catch {
+            innerTubeLogger.error("Profile \(profile.clientName, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            return .failed(error)
+        }
     }
 
     private func isStreamReachable(url: URL, userAgent: String) async -> Bool {
@@ -82,7 +168,7 @@ public actor InnerTubeClient {
             var items = (components.queryItems ?? []).filter { $0.name != "range" }
             let clen = items.first(where: { $0.name == "clen" })?.value.flatMap { Int64($0) } ?? 0
             let start = clen > 131_072 ? clen / 2 : 0
-            items.append(URLQueryItem(name: "range", value: "\(start)-\(start + 65_535)"))
+            items.append(URLQueryItem(name: "range", value: "\(start)-\(start + 4_095)"))
             components.queryItems = items
             probeURL = components.url ?? url
         }
@@ -113,8 +199,9 @@ public actor InnerTubeClient {
             "videoId": videoId
         ]
         let data = try await post(endpoint: "next", body: body, profile: profile)
-        captureVisitorData(from: data)
-        return try InnerTubeParsers.parseNext(data: data)
+        let root = try InnerTubeParsers.parseJSONRoot(from: data)
+        captureVisitorData(from: root)
+        return try InnerTubeParsers.parseNext(root: root)
     }
 
     public func search(
@@ -135,8 +222,9 @@ public actor InnerTubeClient {
             }
         }
         let data = try await post(endpoint: "search", body: body, profile: profile)
-        captureVisitorData(from: data)
-        return try InnerTubeParsers.parseSearch(data: data)
+        let root = try InnerTubeParsers.parseJSONRoot(from: data)
+        captureVisitorData(from: root)
+        return try InnerTubeParsers.parseSearch(root: root)
     }
 
     public func fetchBrowse(
@@ -155,8 +243,9 @@ public actor InnerTubeClient {
             if let params { body["params"] = params }
         }
         let data = try await post(endpoint: "browse", body: body, profile: profile)
-        captureVisitorData(from: data)
-        return try InnerTubeParsers.parseBrowse(data: data)
+        let root = try InnerTubeParsers.parseJSONRoot(from: data)
+        captureVisitorData(from: root)
+        return try InnerTubeParsers.parseBrowse(root: root)
     }
 
     /// Fetches the Discover feed with resilient fallbacks:
@@ -214,12 +303,9 @@ public actor InnerTubeClient {
         return data
     }
 
-    private func captureVisitorData(from data: Data) {
+    private func captureVisitorData(from root: [String: Any]) {
         guard visitorData == nil,
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let ctx = root["responseContext"] as? [String: Any],
-              let vd = ctx["visitorData"] as? String,
-              !vd.isEmpty else {
+              let vd = InnerTubeParsers.extractVisitorData(from: root) else {
             return
         }
         self.visitorData = vd

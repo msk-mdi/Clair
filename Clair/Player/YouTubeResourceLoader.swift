@@ -10,25 +10,37 @@ private let loaderLogger = Logger(subsystem: "com.clair.Clair", category: "Resou
 public final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
     public static let customScheme = "clair-stream"
 
+    private static let streamingSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpMaximumConnectionsPerHost = 6
+        config.urlCache = nil
+        return URLSession(configuration: config)
+    }()
+
     private let originalURL: URL
+    private let baseComponents: URLComponents?
+    private let baseQueryItems: [URLQueryItem]
     private let userAgent: String?
     private let contentUTI: String
     private let session: URLSession
-    private let chunkSize: Int64 = 2 * 1024 * 1024 // 2 MB per Range request
+    private let initialChunkSize: Int64 = 512 * 1024 // 512 KB fast-start first chunk
+    private let chunkSize: Int64 = 2 * 1024 * 1024 // 2 MB steady-state chunk
 
     private let lock = NSLock()
     private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var cachedContentLength: Int64?
+    private var inFlightHeadTask: Task<Int64?, Never>?
 
     public init(originalURL: URL, userAgent: String?, isAudioOnly: Bool = false) {
         self.originalURL = originalURL
         self.userAgent = userAgent
         self.contentUTI = isAudioOnly ? UTType.mpeg4Audio.identifier : UTType.mpeg4Movie.identifier
-        let config = URLSessionConfiguration.default
-        config.httpMaximumConnectionsPerHost = 4
-        self.session = URLSession(configuration: config)
-        if let components = URLComponents(url: originalURL, resolvingAgainstBaseURL: false),
-           let clenStr = components.queryItems?.first(where: { $0.name == "clen" })?.value,
+        self.session = Self.streamingSession
+        let components = URLComponents(url: originalURL, resolvingAgainstBaseURL: false)
+        self.baseComponents = components
+        let queryItems = components?.queryItems ?? []
+        self.baseQueryItems = queryItems.filter { $0.name != "range" }
+        if let clenStr = queryItems.first(where: { $0.name == "clen" })?.value,
            let clen = Int64(clenStr) {
             self.cachedContentLength = clen
         }
@@ -45,8 +57,11 @@ public final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         lock.lock()
         let tasks = Array(activeTasks.values)
         activeTasks.removeAll()
+        let headTask = inFlightHeadTask
+        inFlightHeadTask = nil
         lock.unlock()
         tasks.forEach { $0.cancel() }
+        headTask?.cancel()
     }
 
     public func resourceLoader(
@@ -112,11 +127,12 @@ public final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegat
                     break
                 }
 
+                let activeChunkSize = (requestsAllToEnd && currentOffset == 0) ? initialChunkSize : chunkSize
                 let chunkEnd: Int64
                 if let end = targetEnd {
-                    chunkEnd = min(currentOffset + chunkSize - 1, end)
+                    chunkEnd = min(currentOffset + activeChunkSize - 1, end)
                 } else {
-                    chunkEnd = currentOffset + chunkSize - 1
+                    chunkEnd = currentOffset + activeChunkSize - 1
                 }
 
                 let (data, totalLength) = try await fetchRange(start: currentOffset, end: chunkEnd)
@@ -173,8 +189,8 @@ public final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegat
     private func fetchRange(start: Int64, end: Int64) async throws -> (Data, Int64?) {
         // googlevideo.com prefers the `range=start-end` query parameter over the HTTP Range header
         let requestURL: URL
-        if var components = URLComponents(url: originalURL, resolvingAgainstBaseURL: false) {
-            var items = (components.queryItems ?? []).filter { $0.name != "range" }
+        if var components = baseComponents {
+            var items = baseQueryItems
             items.append(URLQueryItem(name: "range", value: "\(start)-\(end)"))
             components.queryItems = items
             requestURL = components.url ?? originalURL
@@ -213,20 +229,45 @@ public final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegat
     }
 
     private func fetchTotalLengthViaHEAD() async -> Int64? {
-        var request = URLRequest(url: originalURL)
-        request.httpMethod = "HEAD"
-        request.timeoutInterval = 15
-        if let userAgent, !userAgent.isEmpty {
-            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        lock.lock()
+        if let existing = cachedContentLength {
+            lock.unlock()
+            return existing
         }
-        guard let (_, response) = try? await session.data(for: request),
-              let http = response as? HTTPURLResponse,
-              (200...299).contains(http.statusCode),
-              http.expectedContentLength > 0 else {
-            loaderLogger.error("Could not determine stream length via HEAD")
-            return nil
+        if let existingTask = inFlightHeadTask {
+            lock.unlock()
+            return await existingTask.value
         }
-        return http.expectedContentLength
+        let task = Task<Int64?, Never> { [weak self] in
+            guard let self else { return nil }
+            var request = URLRequest(url: self.originalURL)
+            request.httpMethod = "HEAD"
+            request.timeoutInterval = 15
+            if let userAgent = self.userAgent, !userAgent.isEmpty {
+                request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            }
+            guard let (_, response) = try? await self.session.data(for: request),
+                  let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  http.expectedContentLength > 0 else {
+                loaderLogger.error("Could not determine stream length via HEAD")
+                return nil
+            }
+            return http.expectedContentLength
+        }
+        inFlightHeadTask = task
+        lock.unlock()
+
+        let result = await task.value
+        lock.lock()
+        if inFlightHeadTask == task {
+            inFlightHeadTask = nil
+        }
+        if let result {
+            cachedContentLength = result
+        }
+        lock.unlock()
+        return result
     }
 
     private func parseContentRangeTotal(from response: HTTPURLResponse) -> Int64? {

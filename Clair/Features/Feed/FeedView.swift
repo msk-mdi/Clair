@@ -22,8 +22,6 @@ public struct FeedView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
 
-    private let rssClient = ChannelRSSClient()
-
     public init(onSwitchToSearch: @escaping () -> Void = {}) {
         self.onSwitchToSearch = onSwitchToSearch
     }
@@ -70,11 +68,14 @@ public struct FeedView: View {
                                 .buttonStyle(.borderedProminent)
                         }
                     } else {
+                        let historyProgress = Dictionary(
+                            history.map { ($0.videoId, $0.progress) },
+                            uniquingKeysWith: { first, _ in first }
+                        )
                         ScrollView {
                             LazyVStack(spacing: 18) {
                                 ForEach(displayedVideos) { video in
-                                    let progress = history.first(where: { $0.videoId == video.id })?.progress
-                                    VideoRowCard(video: video, watchProgress: progress)
+                                    VideoRowCard(video: video, watchProgress: historyProgress[video.id])
                                         .onTapGesture {
                                             engine.play(video: video, expand: true)
                                         }
@@ -85,7 +86,7 @@ public struct FeedView: View {
                             .padding(.bottom, 80)
                         }
                         .refreshable {
-                            await refresh()
+                            await refresh(force: true)
                         }
                     }
                 }
@@ -95,7 +96,7 @@ public struct FeedView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        Task { await refresh() }
+                        Task { await refresh(force: true) }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -115,16 +116,16 @@ public struct FeedView: View {
         }
     }
 
-    private func refresh() async {
+    private func refresh(force: Bool = false) async {
         errorMessage = nil
         if mode == .subscriptions {
-            await loadSubscriptions()
+            await loadSubscriptions(force: force)
         } else {
             await loadDiscover()
         }
     }
 
-    private func loadSubscriptions() async {
+    private func loadSubscriptions(force: Bool = false) async {
         let ids = subscriptions.map(\.channelId)
         guard !ids.isEmpty else {
             subscriptionVideos = []
@@ -132,7 +133,7 @@ public struct FeedView: View {
         }
         isLoading = true
         defer { isLoading = false }
-        subscriptionVideos = await rssClient.fetchAggregatedFeed(channelIds: ids)
+        subscriptionVideos = await engine.channelRSS.fetchAggregatedFeed(channelIds: ids, forceRefresh: force)
     }
 
     private func loadDiscover() async {

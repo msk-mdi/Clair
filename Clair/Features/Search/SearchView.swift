@@ -57,13 +57,16 @@ public struct SearchView: View {
                             .buttonStyle(.borderedProminent)
                     }
                 } else {
+                    let historyProgress = Dictionary(
+                        history.map { ($0.videoId, $0.progress) },
+                        uniquingKeysWith: { first, _ in first }
+                    )
                     ScrollView {
                         LazyVStack(spacing: 16) {
                             ForEach(filteredItems) { item in
                                 switch item {
                                 case .video(let video):
-                                    let progress = history.first(where: { $0.videoId == video.id })?.progress
-                                    VideoRowCard(video: video, watchProgress: progress)
+                                    VideoRowCard(video: video, watchProgress: historyProgress[video.id])
                                         .onTapGesture {
                                             engine.play(video: video, expand: true)
                                         }
@@ -171,9 +174,7 @@ struct ChannelRowCard: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            AsyncImage(url: channel.avatarURL) { img in
-                img.resizable().scaledToFill()
-            } placeholder: {
+            CachedAsyncImage(url: channel.avatarURL, targetPixelSize: 162) {
                 Circle().fill(.secondary.opacity(0.25))
             }
             .frame(width: 54, height: 54)

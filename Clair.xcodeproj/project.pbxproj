@@ -13,6 +13,7 @@
 		1F74B20D059578534C183ABE /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4466DD634FE1E1D4DE9B476F /* LibraryView.swift */; };
 		3AD046A22AC3D5C94825F11A /* ClairCore in Frameworks */ = {isa = PBXBuildFile; productRef = B394080B38B73CA36E3132BB /* ClairCore */; };
 		4D601B3DBD8F59BCBBB29209 /* PlayerViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D654B623E59FE29FAAC712D8 /* PlayerViews.swift */; };
+		596445AC5FA4F2133E8C2424 /* ImageCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BA34C43CF47721612785F9D /* ImageCache.swift */; };
 		5CB1EDE53C4AB084C6E25FC1 /* YouTubeResourceLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4FA6974B397A23007F1C7DF /* YouTubeResourceLoader.swift */; };
 		61A9A1515B7F2D4615882BF3 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86161A107CD19CE81730BB66 /* SearchView.swift */; };
 		8D7737BA4F2D91A298C2BEDA /* ChannelDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F9C1F557683DC3FD238ECD0 /* ChannelDetailView.swift */; };
@@ -27,6 +28,7 @@
 /* Begin PBXFileReference section */
 		0ECD042CC8F859451A3C6652 /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
 		1A1B47295DBFC91AA5932AC1 /* PlayerEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerEngine.swift; sourceTree = "<group>"; };
+		2BA34C43CF47721612785F9D /* ImageCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageCache.swift; sourceTree = "<group>"; };
 		2F9C1F557683DC3FD238ECD0 /* ChannelDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelDetailView.swift; sourceTree = "<group>"; };
 		43BAEADB78F32565A3138C8A /* FeedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedView.swift; sourceTree = "<group>"; };
 		4466DD634FE1E1D4DE9B476F /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
@@ -111,6 +113,7 @@
 				23C215BC61A11CE6C86CA72A /* Features */,
 				8BA52103507CE71CA1F838BF /* Models */,
 				C4F2BC92B17B74A4434C6E9A /* Player */,
+				B0B2858F7901AFF743052355 /* UI */,
 			);
 			path = Clair;
 			sourceTree = "<group>";
@@ -146,6 +149,14 @@
 				5D84ED04FCD5DA50EEDE0567 /* DownloadManager.swift */,
 			);
 			path = Downloads;
+			sourceTree = "<group>";
+		};
+		B0B2858F7901AFF743052355 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				2BA34C43CF47721612785F9D /* ImageCache.swift */,
+			);
+			path = UI;
 			sourceTree = "<group>";
 		};
 		C4F2BC92B17B74A4434C6E9A /* Player */ = {
@@ -260,6 +271,7 @@
 				B6BE43DCDF735A9F539796F1 /* ClairApp.swift in Sources */,
 				A747A3BB367E91CFD59FFAAA /* DownloadManager.swift in Sources */,
 				1AECB45CA404D670A66E2B76 /* FeedView.swift in Sources */,
+				596445AC5FA4F2133E8C2424 /* ImageCache.swift in Sources */,
 				1F74B20D059578534C183ABE /* LibraryView.swift in Sources */,
 				0A1D2F1285E886B37051374F /* PersistenceModels.swift in Sources */,
 				ECE47CA2744DB8C97695D164 /* PlayerEngine.swift in Sources */,

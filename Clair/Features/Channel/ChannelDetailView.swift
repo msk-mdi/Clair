@@ -39,9 +39,7 @@ public struct ChannelDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if let bannerURL {
-                    AsyncImage(url: bannerURL) { img in
-                        img.resizable().scaledToFill()
-                    } placeholder: {
+                    CachedAsyncImage(url: bannerURL, targetPixelSize: 1200) {
                         Color.secondary.opacity(0.2)
                     }
                     .frame(height: 110)
@@ -49,9 +47,7 @@ public struct ChannelDetailView: View {
                 }
 
                 HStack(spacing: 14) {
-                    AsyncImage(url: activeChannel.avatarURL) { img in
-                        img.resizable().scaledToFill()
-                    } placeholder: {
+                    CachedAsyncImage(url: activeChannel.avatarURL, targetPixelSize: 192) {
                         Circle().fill(.secondary.opacity(0.25))
                     }
                     .frame(width: 64, height: 64)

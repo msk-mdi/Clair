@@ -19,12 +19,14 @@ public struct SponsorSkipToast: Identifiable, Equatable {
 public final class PlayerEngine {
     public let player: AVPlayer = AVPlayer()
     public let innerTube: InnerTubeClient
+    public let channelRSS: ChannelRSSClient
     public let sponsorBlock: SponsorBlockClient
     public let returnDislike: ReturnDislikeClient
 
     // Playback state
     public var currentVideo: VideoDetails?
     public var currentStreams: PlaybackStreams?
+    public var currentChapter: VideoChapter?
     public var isPlaying: Bool = false
     public var isLoading: Bool = false
     public var isPlayingOffline: Bool = false
@@ -58,6 +60,7 @@ public final class PlayerEngine {
     private let resourceLoaderQueue = DispatchQueue(label: "com.clair.resourceloader", qos: .userInitiated)
     private var skippedSegmentIDs: Set<String> = []
     private var lastHistorySaveTime: Double = 0
+    private var cachedHistoryEntry: WatchHistoryEntry?
     private var loadTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
     private var artworkImage: UIImage?
@@ -65,10 +68,12 @@ public final class PlayerEngine {
 
     public init(
         innerTube: InnerTubeClient = InnerTubeClient(),
+        channelRSS: ChannelRSSClient = ChannelRSSClient(),
         sponsorBlock: SponsorBlockClient = SponsorBlockClient(),
         returnDislike: ReturnDislikeClient = ReturnDislikeClient()
     ) {
         self.innerTube = innerTube
+        self.channelRSS = channelRSS
         self.sponsorBlock = sponsorBlock
         self.returnDislike = returnDislike
         configureAudioSession()
@@ -77,9 +82,16 @@ public final class PlayerEngine {
         installPlaybackEndObserver()
     }
 
-    public var currentChapter: VideoChapter? {
-        guard let chapters = currentVideo?.chapters, !chapters.isEmpty else { return nil }
-        return chapters.last { $0.startSeconds <= currentTime + 0.5 } ?? chapters.first
+    private func updateCurrentChapter(at time: Double) {
+        let next: VideoChapter?
+        if let chapters = currentVideo?.chapters, !chapters.isEmpty {
+            next = chapters.last { $0.startSeconds <= time + 0.5 } ?? chapters.first
+        } else {
+            next = nil
+        }
+        if currentChapter?.id != next?.id {
+            currentChapter = next
+        }
     }
 
     public func play(video summary: VideoSummary, expand: Bool = true) {
@@ -159,8 +171,24 @@ public final class PlayerEngine {
 
         loadTask = Task { [weak self] in
             guard let self else { return }
+            let sbEnabled = self.settings?.sponsorBlockEnabled ?? false
+            let sbCategories = self.settings?.enabledSponsorCategories ?? []
+            let rydEnabled = self.settings?.returnYouTubeDislikeEnabled ?? true
+            let innerTubeClient = self.innerTube
+            let sponsorBlockClient = self.sponsorBlock
+            let returnDislikeClient = self.returnDislike
+
+            // Kick off /next, SponsorBlock, and Return YouTube Dislike immediately alongside /player.
+            async let nextTask: NextMetadata? = try? await innerTubeClient.fetchNext(videoId: videoId)
+            async let sbTask: [SponsorSegment] = sbEnabled
+                ? await sponsorBlockClient.fetchSegments(videoId: videoId, categories: sbCategories)
+                : []
+            async let rydTask: DislikeInfo? = rydEnabled
+                ? await returnDislikeClient.fetchVotes(videoId: videoId)
+                : nil
+
             do {
-                let (details, streams) = try await innerTube.fetchPlayer(videoId: videoId)
+                let (details, streams) = try await innerTubeClient.fetchPlayer(videoId: videoId)
                 guard !Task.isCancelled else { return }
 
                 self.currentVideo = details
@@ -171,26 +199,12 @@ public final class PlayerEngine {
 
                 let resumeTime = self.historyResumeTime(videoId: videoId)
                 if let resumeTime { self.currentTime = resumeTime }
+                self.updateCurrentChapter(at: self.currentTime)
                 self.startPlayback(streams: streams, quality: self.activeQuality, seekTo: resumeTime)
                 self.isLoading = false
                 self.saveWatchHistory(force: true)
 
-                // Fetch artwork, /next metadata, SponsorBlock, and Return YouTube Dislike in parallel
-                let sbEnabled = self.settings?.sponsorBlockEnabled ?? false
-                let sbCategories = self.settings?.enabledSponsorCategories ?? []
-                let rydEnabled = self.settings?.returnYouTubeDislikeEnabled ?? true
                 let artworkURL = details.thumbnailURL ?? details.summary.bestThumbnailURL
-                let innerTubeClient = self.innerTube
-                let sponsorBlockClient = self.sponsorBlock
-                let returnDislikeClient = self.returnDislike
-
-                async let nextTask: NextMetadata? = try? await innerTubeClient.fetchNext(videoId: videoId)
-                async let sbTask: [SponsorSegment] = sbEnabled
-                    ? await sponsorBlockClient.fetchSegments(videoId: videoId, categories: sbCategories)
-                    : []
-                async let rydTask: DislikeInfo? = rydEnabled
-                    ? await returnDislikeClient.fetchVotes(videoId: videoId)
-                    : nil
                 async let artworkTask: UIImage? = self.fetchArtwork(url: artworkURL)
 
                 let (nextMeta, segments, dislikes, art) = await (nextTask, sbTask, rydTask, artworkTask)
@@ -198,6 +212,7 @@ public final class PlayerEngine {
 
                 if let nextMeta, let existing = self.currentVideo {
                     self.currentVideo = existing.merging(next: nextMeta)
+                    self.updateCurrentChapter(at: self.currentTime)
                 }
                 self.sponsorSegments = segments
                 self.dislikeInfo = dislikes
@@ -252,6 +267,7 @@ public final class PlayerEngine {
         let cmTime = CMTime(seconds: clamped, preferredTimescale: 600)
         player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
         currentTime = clamped
+        updateCurrentChapter(at: clamped)
         updateNowPlayingInfo()
     }
 
@@ -293,6 +309,7 @@ public final class PlayerEngine {
         currentTime = 0
         duration = 0
         bufferedTime = 0
+        currentChapter = nil
         isPlayingOffline = false
         sponsorSegments = []
         skippedSegmentIDs = []
@@ -301,6 +318,7 @@ public final class PlayerEngine {
         dislikeInfo = nil
         artworkImage = nil
         lastHistorySaveTime = 0
+        cachedHistoryEntry = nil
     }
 
     /// One way of feeding a video to AVPlayer, tried in order until one reaches `readyToPlay`.
@@ -430,12 +448,14 @@ public final class PlayerEngine {
     }
 
     private static func makeMergedComposition(video: AVURLAsset, audio: AVURLAsset) async throws -> AVMutableComposition {
-        guard let videoTrack = try await video.loadTracks(withMediaType: .video).first,
-              let audioTrack = try await audio.loadTracks(withMediaType: .audio).first else {
+        async let videoMeta = video.load(.tracks, .duration)
+        async let audioMeta = audio.load(.tracks, .duration)
+        let ((videoTracks, videoDuration), (audioTracks, audioDuration)) = try await (videoMeta, audioMeta)
+
+        guard let videoTrack = videoTracks.first(where: { $0.mediaType == .video }),
+              let audioTrack = audioTracks.first(where: { $0.mediaType == .audio }) else {
             throw NSError(domain: "PlayerEngine", code: -1, userInfo: [NSLocalizedDescriptionKey: "Adaptive stream is missing a video or audio track."])
         }
-        let videoDuration = try await video.load(.duration)
-        let audioDuration = try await audio.load(.duration)
         let transform = try await videoTrack.load(.preferredTransform)
 
         let composition = AVMutableComposition()
@@ -530,22 +550,28 @@ public final class PlayerEngine {
                 guard let self else { return }
                 let secs = cmTime.seconds
                 guard secs.isFinite else { return }
-                self.currentTime = secs
-                self.isPlaying = self.player.timeControlStatus == .playing
+                if abs(self.currentTime - secs) >= 0.05 {
+                    self.currentTime = secs
+                }
+                let playingNow = self.player.timeControlStatus == .playing
+                if self.isPlaying != playingNow {
+                    self.isPlaying = playingNow
+                }
 
                 if let item = self.player.currentItem {
                     let dur = item.duration.seconds
-                    if dur.isFinite && dur > 0 {
+                    if dur.isFinite && dur > 0 && abs(self.duration - dur) >= 0.5 {
                         self.duration = dur
                     }
                     if let range = item.loadedTimeRanges.first?.timeRangeValue {
                         let end = (range.start + range.duration).seconds
-                        if end.isFinite {
+                        if end.isFinite && abs(self.bufferedTime - end) >= 0.5 {
                             self.bufferedTime = end
                         }
                     }
                 }
 
+                self.updateCurrentChapter(at: secs)
                 self.evaluateSponsorBlock(at: secs)
                 if abs(secs - self.lastHistorySaveTime) >= 10 {
                     self.saveWatchHistory(force: false)
@@ -570,7 +596,7 @@ public final class PlayerEngine {
 
     private func evaluateSponsorBlock(at time: Double) {
         guard let settings, settings.sponsorBlockEnabled, !sponsorSegments.isEmpty else {
-            manualSkipSegment = nil
+            if manualSkipSegment != nil { manualSkipSegment = nil }
             return
         }
 
@@ -584,14 +610,15 @@ public final class PlayerEngine {
                     seek(to: active.endTime)
                     showSkipToast(category: active.category, originalTime: original)
                 }
-                manualSkipSegment = nil
+                if manualSkipSegment != nil { manualSkipSegment = nil }
             case .manualButton:
-                manualSkipSegment = skippedSegmentIDs.contains(active.uuid) ? nil : active
+                let nextManual = skippedSegmentIDs.contains(active.uuid) ? nil : active
+                if manualSkipSegment != nextManual { manualSkipSegment = nextManual }
             case .disabled:
-                manualSkipSegment = nil
+                if manualSkipSegment != nil { manualSkipSegment = nil }
             }
         } else {
-            manualSkipSegment = nil
+            if manualSkipSegment != nil { manualSkipSegment = nil }
         }
     }
 
@@ -622,8 +649,7 @@ public final class PlayerEngine {
 
     private func fetchArtwork(url: URL?) async -> UIImage? {
         guard let url else { return nil }
-        guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
-        return UIImage(data: data)
+        return await ImageCache.shared.image(for: url, targetPixelSize: 640)
     }
 
     // MARK: - SwiftData Persistence Helpers
@@ -650,9 +676,17 @@ public final class PlayerEngine {
         guard let context = modelContext, let video = currentVideo, !video.id.isEmpty else { return }
         lastHistorySaveTime = currentTime
         let videoId = video.id
-        let descriptor = FetchDescriptor<WatchHistoryEntry>(predicate: #Predicate { $0.videoId == videoId })
 
-        if let existing = try? context.fetch(descriptor).first {
+        let existing: WatchHistoryEntry?
+        if let cached = cachedHistoryEntry, cached.videoId == videoId {
+            existing = cached
+        } else {
+            let descriptor = FetchDescriptor<WatchHistoryEntry>(predicate: #Predicate { $0.videoId == videoId })
+            existing = try? context.fetch(descriptor).first
+            cachedHistoryEntry = existing
+        }
+
+        if let existing {
             existing.watchedSeconds = currentTime
             existing.durationSeconds = max(existing.durationSeconds, Int(duration))
             existing.lastWatchedAt = Date()
@@ -668,6 +702,7 @@ public final class PlayerEngine {
                 lastWatchedAt: Date()
             )
             context.insert(entry)
+            cachedHistoryEntry = entry
         }
         if force {
             try? context.save()

@@ -34,7 +34,7 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
         view.playerLayer.videoGravity = .resizeAspect
         context.coordinator.setupPiP(for: view.playerLayer)
         context.coordinator.attachGestures(to: view)
-        context.coordinator.observeAppLifecycle(for: view)
+        context.coordinator.observeAppLifecycle()
         return view
     }
 
@@ -99,7 +99,7 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
             view.addGestureRecognizer(pinch)
         }
 
-        func observeAppLifecycle(for view: PlayerContainerUIView) {
+        func observeAppLifecycle() {
             let bg = NotificationCenter.default.addObserver(
                 forName: UIApplication.didEnterBackgroundNotification,
                 object: nil,

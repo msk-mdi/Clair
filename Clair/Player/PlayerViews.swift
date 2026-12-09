@@ -90,7 +90,6 @@ public struct VideoScrubberBar: View {
 
 public struct PlayerOverlayView: View {
     @Environment(PlayerEngine.self) private var engine
-    @Environment(AppSettings.self) private var settings
 
     @Binding public var showControls: Bool
     @Binding public var pipToggleToken: Int
@@ -212,50 +211,10 @@ public struct PlayerOverlayView: View {
 
                     Spacer()
 
-                    // Bottom scrubber & time
-                    VStack(spacing: 4) {
-                        HStack {
-                            Text("\(TimeFormatter.format(seconds: Int(engine.currentTime))) / \(TimeFormatter.format(seconds: Int(engine.duration)))")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.white)
-
-                            if let chapter = engine.currentChapter {
-                                Button {
-                                    showChaptersSheet = true
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Text("• \(chapter.title)")
-                                            .lineLimit(1)
-                                        Image(systemName: "chevron.right")
-                                            .font(.caption2)
-                                    }
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.white.opacity(0.9))
-                                }
-                            }
-
-                            Spacer()
-
-                            Button {
-                                withAnimation { engine.isFullscreen.toggle() }
-                            } label: {
-                                Image(systemName: engine.isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                            }
-                        }
-
-                        VideoScrubberBar(
-                            currentTime: engine.currentTime,
-                            bufferedTime: engine.bufferedTime,
-                            duration: engine.duration,
-                            chapters: engine.currentVideo?.chapters ?? [],
-                            sponsorSegments: engine.sponsorSegments,
-                            onSeek: { engine.seek(to: $0) }
-                        )
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 8)
+                    // Bottom scrubber & time (isolated subview so 4 Hz currentTime ticks don't re-render top/center controls)
+                    PlayerTimelineBar(showChaptersSheet: $showChaptersSheet)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 8)
                 }
             }
 
@@ -299,6 +258,57 @@ public struct PlayerOverlayView: View {
     }
 }
 
+// MARK: - Isolated 4 Hz Timeline Bar
+
+private struct PlayerTimelineBar: View {
+    @Environment(PlayerEngine.self) private var engine
+    @Binding var showChaptersSheet: Bool
+
+    var body: some View {
+        VStack(spacing: 4) {
+            HStack {
+                Text("\(TimeFormatter.format(seconds: Int(engine.currentTime))) / \(TimeFormatter.format(seconds: Int(engine.duration)))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white)
+
+                if let chapter = engine.currentChapter {
+                    Button {
+                        showChaptersSheet = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("• \(chapter.title)")
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.9))
+                    }
+                }
+
+                Spacer()
+
+                Button {
+                    withAnimation { engine.isFullscreen.toggle() }
+                } label: {
+                    Image(systemName: engine.isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+
+            VideoScrubberBar(
+                currentTime: engine.currentTime,
+                bufferedTime: engine.bufferedTime,
+                duration: engine.duration,
+                chapters: engine.currentVideo?.chapters ?? [],
+                sponsorSegments: engine.sponsorSegments,
+                onSeek: { engine.seek(to: $0) }
+            )
+        }
+    }
+}
+
 // MARK: - Full Video Detail Sheet
 
 public struct VideoDetailView: View {
@@ -325,9 +335,7 @@ public struct VideoDetailView: View {
             ZStack {
                 Color.black
                 if engine.activeQuality == .audioOnly, let thumb = engine.currentVideo?.thumbnailURL {
-                    AsyncImage(url: thumb) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
+                    CachedAsyncImage(url: thumb, targetPixelSize: 800) {
                         Color.black
                     }
                     .overlay(.black.opacity(0.45))
@@ -462,9 +470,7 @@ public struct VideoDetailView: View {
 
             // Channel row + Subscribe button
             HStack(spacing: 10) {
-                AsyncImage(url: video.channelAvatarURL) { img in
-                    img.resizable().scaledToFill()
-                } placeholder: {
+                CachedAsyncImage(url: video.channelAvatarURL, targetPixelSize: 120) {
                     Circle().fill(.secondary.opacity(0.25))
                 }
                 .frame(width: 38, height: 38)
@@ -669,7 +675,7 @@ public struct VideoDetailView: View {
     @ViewBuilder
     private func relatedVideosSection(_ related: [VideoSummary]) -> some View {
         let filtered = settings.hideShorts ? related.filter { !$0.isShort } : related
-        VStack(alignment: .leading, spacing: 10) {
+        LazyVStack(alignment: .leading, spacing: 10) {
             Text("Up Next")
                 .font(.subheadline.weight(.semibold))
             ForEach(filtered) { item in
@@ -807,9 +813,7 @@ public struct MiniPlayerBar: View {
     public var body: some View {
         if let video = engine.currentVideo, !engine.isPlayerExpanded {
             HStack(spacing: 10) {
-                AsyncImage(url: video.thumbnailURL ?? video.summary.bestThumbnailURL) { img in
-                    img.resizable().scaledToFill()
-                } placeholder: {
+                CachedAsyncImage(url: video.thumbnailURL ?? video.summary.bestThumbnailURL, targetPixelSize: 192) {
                     Color.secondary.opacity(0.2)
                 }
                 .frame(width: 64, height: 36)
@@ -874,9 +878,7 @@ public struct VideoRowCard: View {
                 Color.secondary.opacity(0.2)
                     .aspectRatio(16 / 9, contentMode: .fit)
                     .overlay {
-                        AsyncImage(url: video.bestThumbnailURL) { img in
-                            img.resizable().scaledToFill()
-                        } placeholder: {
+                        CachedAsyncImage(url: video.bestThumbnailURL, targetPixelSize: 720) {
                             Color.clear
                         }
                     }
@@ -894,25 +896,20 @@ public struct VideoRowCard: View {
                 }
 
                 if let progress = watchProgress, progress > 0.02 {
-                    GeometryReader { geo in
-                        VStack {
-                            Spacer()
-                            ZStack(alignment: .leading) {
-                                Rectangle().fill(.black.opacity(0.4))
-                                Rectangle().fill(.red).frame(width: geo.size.width * min(1, progress))
-                            }
-                            .frame(height: 3)
-                        }
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(.black.opacity(0.4))
+                        Rectangle()
+                            .fill(.red)
+                            .scaleEffect(x: min(1, max(0, progress)), y: 1, anchor: .leading)
                     }
+                    .frame(height: 3)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
             }
 
             HStack(alignment: .top, spacing: 10) {
                 if let avatar = video.channelAvatarURL {
-                    AsyncImage(url: avatar) { img in
-                        img.resizable().scaledToFill()
-                    } placeholder: {
+                    CachedAsyncImage(url: avatar, targetPixelSize: 108) {
                         Circle().fill(.secondary.opacity(0.2))
                     }
                     .frame(width: 34, height: 34)

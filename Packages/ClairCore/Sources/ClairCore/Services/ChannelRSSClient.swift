@@ -1,26 +1,79 @@
 import Foundation
 
 public actor ChannelRSSClient {
-    private let session: URLSession
-
-    public init(session: URLSession = .shared) {
-        self.session = session
+    private struct CachedFeed {
+        let videos: [VideoSummary]
+        let etag: String?
+        let lastModified: String?
+        let fetchedAt: Date
     }
 
-    public func fetchChannelVideos(channelId: String) async throws -> [VideoSummary] {
+    private let session: URLSession
+    private let cacheTTL: TimeInterval
+    private var cache: [String: CachedFeed] = [:]
+
+    public init(session: URLSession = .shared, cacheTTL: TimeInterval = 300) {
+        self.session = session
+        self.cacheTTL = cacheTTL
+    }
+
+    public func fetchChannelVideos(channelId: String, forceRefresh: Bool = false) async throws -> [VideoSummary] {
+        let now = Date()
+        let cached = cache[channelId]
+        if !forceRefresh, let cached, now.timeIntervalSince(cached.fetchedAt) < cacheTTL {
+            return cached.videos
+        }
+
         guard let url = URL(string: "https://www.youtube.com/feeds/videos.xml?channel_id=\(channelId)") else {
             return []
         }
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
-        let (data, response) = try await session.data(for: request)
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            return []
+        if let etag = cached?.etag {
+            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
         }
-        return Self.parseAtomFeed(data: data)
+        if let lastModified = cached?.lastModified {
+            request.setValue(lastModified, forHTTPHeaderField: "If-Modified-Since")
+        }
+
+        let (data, response) = try await session.data(for: request)
+        if let http = response as? HTTPURLResponse {
+            if http.statusCode == 304, let cached {
+                cache[channelId] = CachedFeed(
+                    videos: cached.videos,
+                    etag: http.value(forHTTPHeaderField: "ETag") ?? cached.etag,
+                    lastModified: http.value(forHTTPHeaderField: "Last-Modified") ?? cached.lastModified,
+                    fetchedAt: Date()
+                )
+                return cached.videos
+            }
+            guard (200...299).contains(http.statusCode) else {
+                return cached?.videos ?? []
+            }
+            let videos = await Task.detached(priority: .userInitiated) {
+                Self.parseAtomFeed(data: data)
+            }.value
+            cache[channelId] = CachedFeed(
+                videos: videos,
+                etag: http.value(forHTTPHeaderField: "ETag"),
+                lastModified: http.value(forHTTPHeaderField: "Last-Modified"),
+                fetchedAt: Date()
+            )
+            return videos
+        }
+
+        let videos = await Task.detached(priority: .userInitiated) {
+            Self.parseAtomFeed(data: data)
+        }.value
+        cache[channelId] = CachedFeed(videos: videos, etag: nil, lastModified: nil, fetchedAt: Date())
+        return videos
     }
 
-    public func fetchAggregatedFeed(channelIds: [String], maxConcurrency: Int = 8) async -> [VideoSummary] {
+    public func fetchAggregatedFeed(
+        channelIds: [String],
+        maxConcurrency: Int = 8,
+        forceRefresh: Bool = false
+    ) async -> [VideoSummary] {
         guard !channelIds.isEmpty else { return [] }
         var allVideos: [VideoSummary] = []
 
@@ -28,14 +81,14 @@ public actor ChannelRSSClient {
             var iterator = channelIds.makeIterator()
             for _ in 0..<min(maxConcurrency, channelIds.count) {
                 if let id = iterator.next() {
-                    group.addTask { (try? await self.fetchChannelVideos(channelId: id)) ?? [] }
+                    group.addTask { (try? await self.fetchChannelVideos(channelId: id, forceRefresh: forceRefresh)) ?? [] }
                 }
             }
 
             while let batch = await group.next() {
                 allVideos.append(contentsOf: batch)
                 if let nextId = iterator.next() {
-                    group.addTask { (try? await self.fetchChannelVideos(channelId: nextId)) ?? [] }
+                    group.addTask { (try? await self.fetchChannelVideos(channelId: nextId, forceRefresh: forceRefresh)) ?? [] }
                 }
             }
         }
@@ -43,6 +96,10 @@ public actor ChannelRSSClient {
         var seen = Set<String>()
         let unique = allVideos.filter { seen.insert($0.id).inserted }
         return unique.sorted { ($0.publishedDate ?? .distantPast) > ($1.publishedDate ?? .distantPast) }
+    }
+
+    public func clearCache() {
+        cache.removeAll()
     }
 
     public static func parseAtomFeed(data: Data) -> [VideoSummary] {
@@ -58,7 +115,6 @@ private final class AtomFeedParserDelegate: NSObject, XMLParserDelegate {
     var videos: [VideoSummary] = []
 
     private var inEntry = false
-    private var currentElement = ""
     private var currentText = ""
 
     private var videoId = ""
@@ -70,19 +126,10 @@ private final class AtomFeedParserDelegate: NSObject, XMLParserDelegate {
     private var viewCount: Int?
     private var isShort = false
 
-    private static let isoFormatter: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-
-    private static let fallbackISOFormatter: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }()
-
-    private static let relativeFormatter: RelativeDateTimeFormatter = {
+    private let referenceDate = Date()
+    private let isoFractionalStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private let isoStandardStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+    private let relativeFormatter: RelativeDateTimeFormatter = {
         let f = RelativeDateTimeFormatter()
         f.unitsStyle = .abbreviated
         return f
@@ -95,7 +142,6 @@ private final class AtomFeedParserDelegate: NSObject, XMLParserDelegate {
         qualifiedName qName: String?,
         attributes attributeDict: [String: String] = [:]
     ) {
-        currentElement = elementName
         currentText = ""
 
         if elementName == "entry" {
@@ -139,9 +185,9 @@ private final class AtomFeedParserDelegate: NSObject, XMLParserDelegate {
             case "published": publishedString = trimmed
             case "entry":
                 if !videoId.isEmpty {
-                    let date = Self.isoFormatter.date(from: publishedString)
-                        ?? Self.fallbackISOFormatter.date(from: publishedString)
-                    let publishedText = date.map { Self.relativeFormatter.localizedString(for: $0, relativeTo: Date()) }
+                    let date = (try? isoFractionalStyle.parse(publishedString))
+                        ?? (try? isoStandardStyle.parse(publishedString))
+                    let publishedText = date.map { relativeFormatter.localizedString(for: $0, relativeTo: referenceDate) }
                     let viewsText = viewCount.map { NumberFormatterHelper.compact($0) + " views" }
                     videos.append(VideoSummary(
                         id: videoId,
