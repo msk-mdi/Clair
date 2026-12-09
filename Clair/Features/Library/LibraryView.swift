@@ -1,0 +1,467 @@
+import SwiftUI
+import SwiftData
+import UniformTypeIdentifiers
+import ClairCore
+
+public struct LibraryView: View {
+    @Environment(PlayerEngine.self) private var engine
+    @Environment(DownloadManager.self) private var downloads
+    @Environment(\.modelContext) private var modelContext
+
+    @Query(sort: \WatchHistoryEntry.lastWatchedAt, order: .reverse) private var history: [WatchHistoryEntry]
+    @Query(sort: \DownloadedItem.downloadedAt, order: .reverse) private var downloadedItems: [DownloadedItem]
+    @Query(sort: \LocalPlaylist.createdAt) private var playlists: [LocalPlaylist]
+    @Query(sort: \SubscribedChannel.name) private var subscriptions: [SubscribedChannel]
+
+    @State private var showImporter = false
+    @State private var importAlertMessage: String?
+    @State private var showNewPlaylistAlert = false
+    @State private var newPlaylistName = ""
+
+    public init() {}
+
+    public var body: some View {
+        NavigationStack {
+            List {
+                // Watch History Carousel
+                Section {
+                    if history.isEmpty {
+                        Text("Videos you watch will appear here.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 12) {
+                                ForEach(history.prefix(10)) { entry in
+                                    Button {
+                                        engine.play(video: entry.videoSummary, expand: true)
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            ZStack(alignment: .bottom) {
+                                                AsyncImage(url: entry.thumbnailURL) { img in
+                                                    img.resizable().scaledToFill()
+                                                } placeholder: {
+                                                    Color.secondary.opacity(0.2)
+                                                }
+                                                .frame(width: 156, height: 88)
+                                                .clipped()
+
+                                                if entry.progress > 0.02 {
+                                                    GeometryReader { geo in
+                                                        VStack {
+                                                            Spacer()
+                                                            ZStack(alignment: .leading) {
+                                                                Rectangle().fill(.black.opacity(0.45))
+                                                                Rectangle().fill(.red).frame(width: geo.size.width * entry.progress)
+                                                            }
+                                                            .frame(height: 3)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            .frame(width: 156, height: 88)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                                            Text(entry.title)
+                                                .font(.caption.weight(.semibold))
+                                                .lineLimit(2)
+                                                .foregroundStyle(.primary)
+                                            Text(entry.channelName)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        .frame(width: 156)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                    }
+                } header: {
+                    HStack {
+                        Text("Watch History")
+                        Spacer()
+                        if !history.isEmpty {
+                            NavigationLink("See All") {
+                                WatchHistoryListView()
+                            }
+                            .font(.caption)
+                        }
+                    }
+                }
+
+                // Offline Downloads
+                Section {
+                    NavigationLink {
+                        DownloadsListView()
+                    } label: {
+                        HStack {
+                            Label("Offline Downloads", systemImage: "arrow.down.circle.fill")
+                            Spacer()
+                            let totalBytes = DownloadManager.totalStorageBytes(for: downloadedItems)
+                            Text("\(downloadedItems.count) • \(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                // Playlists
+                Section {
+                    ForEach(playlists) { playlist in
+                        NavigationLink {
+                            PlaylistDetailView(playlist: playlist)
+                        } label: {
+                            HStack {
+                                Label(playlist.name, systemImage: playlist.isSystemWatchLater ? "clock.fill" : "music.note.list")
+                                Spacer()
+                                Text("\(playlist.items.count)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .onDelete { offsets in
+                        for idx in offsets {
+                            let pl = playlists[idx]
+                            if !pl.isSystemWatchLater {
+                                modelContext.delete(pl)
+                            }
+                        }
+                        try? modelContext.save()
+                    }
+                } header: {
+                    HStack {
+                        Text("Playlists")
+                        Spacer()
+                        Button {
+                            showNewPlaylistAlert = true
+                        } label: {
+                            Label("New", systemImage: "plus")
+                                .font(.caption)
+                        }
+                    }
+                }
+
+                // Subscriptions + Takeout Import
+                Section {
+                    NavigationLink {
+                        SubscriptionsListView(onImportTap: { showImporter = true })
+                    } label: {
+                        HStack {
+                            Label("Subscribed Channels", systemImage: "person.2.fill")
+                            Spacer()
+                            Text("\(subscriptions.count)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Button {
+                        showImporter = true
+                    } label: {
+                        Label("Import Subscriptions (Takeout CSV / OPML)", systemImage: "square.and.arrow.down")
+                    }
+                } header: {
+                    Text("Subscriptions")
+                }
+            }
+            .navigationTitle("Library")
+            .fileImporter(
+                isPresented: $showImporter,
+                allowedContentTypes: [.commaSeparatedText, .xml, .plainText],
+                allowsMultipleSelection: false
+            ) { result in
+                handleImport(result)
+            }
+            .alert("Import Complete", isPresented: Binding(
+                get: { importAlertMessage != nil },
+                set: { if !$0 { importAlertMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(importAlertMessage ?? "")
+            }
+            .alert("New Playlist", isPresented: $showNewPlaylistAlert) {
+                TextField("Playlist name", text: $newPlaylistName)
+                Button("Cancel", role: .cancel) { newPlaylistName = "" }
+                Button("Create") {
+                    let trimmed = newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        modelContext.insert(LocalPlaylist(name: trimmed))
+                        try? modelContext.save()
+                    }
+                    newPlaylistName = ""
+                }
+            }
+        }
+    }
+
+    private func handleImport(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+
+            guard let data = try? Data(contentsOf: url) else {
+                importAlertMessage = "Could not read the selected file."
+                return
+            }
+            let imported = TakeoutImporter.parse(data: data)
+            let existingIDs = Set(subscriptions.map(\.channelId))
+            var addedCount = 0
+            for ch in imported where !existingIDs.contains(ch.id) {
+                modelContext.insert(SubscribedChannel(channelId: ch.id, name: ch.name))
+                addedCount += 1
+            }
+            try? modelContext.save()
+            let skipped = imported.count - addedCount
+            importAlertMessage = "Imported \(addedCount) channel\(addedCount == 1 ? "" : "s") (\(skipped) already subscribed)."
+        case .failure(let error):
+            importAlertMessage = "Import failed: \(error.localizedDescription)"
+        }
+    }
+}
+
+struct WatchHistoryListView: View {
+    @Environment(PlayerEngine.self) private var engine
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \WatchHistoryEntry.lastWatchedAt, order: .reverse) private var history: [WatchHistoryEntry]
+
+    var body: some View {
+        List {
+            ForEach(history) { entry in
+                Button {
+                    engine.play(video: entry.videoSummary, expand: true)
+                } label: {
+                    HStack(spacing: 12) {
+                        AsyncImage(url: entry.thumbnailURL) { img in
+                            img.resizable().scaledToFill()
+                        } placeholder: {
+                            Color.secondary.opacity(0.2)
+                        }
+                        .frame(width: 112, height: 63)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(entry.title)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(2)
+                                .foregroundStyle(.primary)
+                            Text(entry.channelName)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            ProgressView(value: entry.progress)
+                                .tint(.red)
+                        }
+                    }
+                }
+            }
+            .onDelete { offsets in
+                for idx in offsets { modelContext.delete(history[idx]) }
+                try? modelContext.save()
+            }
+        }
+        .navigationTitle("Watch History")
+        .toolbar {
+            if !history.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Clear", role: .destructive) {
+                        for entry in history { modelContext.delete(entry) }
+                        try? modelContext.save()
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct DownloadsListView: View {
+    @Environment(PlayerEngine.self) private var engine
+    @Environment(DownloadManager.self) private var downloads
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \DownloadedItem.downloadedAt, order: .reverse) private var items: [DownloadedItem]
+
+    var body: some View {
+        List {
+            if !downloads.activeDownloads.isEmpty {
+                Section("In Progress") {
+                    ForEach(Array(downloads.activeDownloads.values)) { active in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(active.title)
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+                                Spacer()
+                                Button("Cancel") { downloads.cancelDownload(videoId: active.videoId) }
+                                    .font(.caption)
+                            }
+                            ProgressView(value: active.progress)
+                        }
+                    }
+                }
+            }
+
+            Section("Saved Offline") {
+                if items.isEmpty {
+                    ContentUnavailableView(
+                        "No Offline Downloads",
+                        systemImage: "arrow.down.circle",
+                        description: Text("Tap Download on any video to save video or audio for offline playback.")
+                    )
+                } else {
+                    ForEach(items) { item in
+                        Button {
+                            engine.playOffline(item: item, expand: true)
+                        } label: {
+                            HStack(spacing: 12) {
+                                if let data = item.thumbnailData, let img = UIImage(data: data) {
+                                    Image(uiImage: img)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: 96, height: 54)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                } else {
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .fill(Color.secondary.opacity(0.2))
+                                        .frame(width: 96, height: 54)
+                                        .overlay(Image(systemName: item.mediaKind == .audio ? "headphones" : "film"))
+                                }
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(item.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(2)
+                                        .foregroundStyle(.primary)
+                                    Text("\(item.channelName) • \(item.qualityLabel) • \(item.formattedSize)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    .onDelete { offsets in
+                        for idx in offsets {
+                            downloads.deleteDownload(items[idx], in: modelContext)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Downloads")
+    }
+}
+
+struct PlaylistDetailView: View {
+    let playlist: LocalPlaylist
+    @Environment(PlayerEngine.self) private var engine
+    @Environment(\.modelContext) private var modelContext
+
+    var body: some View {
+        List {
+            if playlist.sortedItems.isEmpty {
+                ContentUnavailableView("Empty Playlist", systemImage: "music.note.list", description: Text("Save videos from the player to add them here."))
+            } else {
+                ForEach(playlist.sortedItems) { item in
+                    Button {
+                        engine.play(video: item.videoSummary, expand: true)
+                    } label: {
+                        HStack(spacing: 12) {
+                            AsyncImage(url: item.videoSummary.bestThumbnailURL) { img in
+                                img.resizable().scaledToFill()
+                            } placeholder: {
+                                Color.secondary.opacity(0.2)
+                            }
+                            .frame(width: 96, height: 54)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(2)
+                                    .foregroundStyle(.primary)
+                                Text(item.channelName)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .onDelete { offsets in
+                    let sorted = playlist.sortedItems
+                    for idx in offsets {
+                        let target = sorted[idx]
+                        playlist.items.removeAll { $0.id == target.id }
+                        modelContext.delete(target)
+                    }
+                    try? modelContext.save()
+                }
+            }
+        }
+        .navigationTitle(playlist.name)
+    }
+}
+
+struct SubscriptionsListView: View {
+    let onImportTap: () -> Void
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \SubscribedChannel.name) private var subscriptions: [SubscribedChannel]
+
+    var body: some View {
+        List {
+            if subscriptions.isEmpty {
+                ContentUnavailableView {
+                    Label("No Subscriptions", systemImage: "person.2")
+                } description: {
+                    Text("Import your Google Takeout CSV or OPML file, or subscribe from any video.")
+                } actions: {
+                    Button("Import CSV / OPML", action: onImportTap)
+                        .buttonStyle(.borderedProminent)
+                }
+            } else {
+                ForEach(subscriptions) { sub in
+                    NavigationLink {
+                        ChannelDetailView(
+                            channelId: sub.channelId,
+                            fallbackChannel: ChannelSummary(id: sub.channelId, name: sub.name, handle: sub.handle, avatarURL: sub.avatarURL)
+                        )
+                    } label: {
+                        HStack(spacing: 12) {
+                            AsyncImage(url: sub.avatarURL) { img in
+                                img.resizable().scaledToFill()
+                            } placeholder: {
+                                Circle().fill(.secondary.opacity(0.25))
+                            }
+                            .frame(width: 40, height: 40)
+                            .clipShape(Circle())
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(sub.name)
+                                    .font(.subheadline.weight(.semibold))
+                                if let handle = sub.handle {
+                                    Text(handle)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                .onDelete { offsets in
+                    for idx in offsets { modelContext.delete(subscriptions[idx]) }
+                    try? modelContext.save()
+                }
+            }
+        }
+        .navigationTitle("Subscriptions")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Import", action: onImportTap)
+            }
+        }
+    }
+}

@@ -1,0 +1,944 @@
+import SwiftUI
+import SwiftData
+import ClairCore
+
+// MARK: - Custom Scrubber with Chapters & SponsorBlock Segments
+
+public struct VideoScrubberBar: View {
+    public let currentTime: Double
+    public let bufferedTime: Double
+    public let duration: Double
+    public let chapters: [VideoChapter]
+    public let sponsorSegments: [SponsorSegment]
+    public let onSeek: (Double) -> Void
+
+    @State private var isDragging = false
+    @State private var dragFraction: Double = 0
+
+    public var body: some View {
+        GeometryReader { geo in
+            let width = max(1, geo.size.width)
+            let progress = isDragging ? dragFraction : (duration > 0 ? min(1, max(0, currentTime / duration)) : 0)
+            let buffered = duration > 0 ? min(1, max(0, bufferedTime / duration)) : 0
+
+            ZStack(alignment: .leading) {
+                // Track background
+                Capsule()
+                    .fill(Color.white.opacity(0.25))
+                    .frame(height: isDragging ? 7 : 4)
+
+                // Buffered bar
+                Capsule()
+                    .fill(Color.white.opacity(0.45))
+                    .frame(width: width * buffered, height: isDragging ? 7 : 4)
+
+                // Progress bar
+                Capsule()
+                    .fill(Color.red)
+                    .frame(width: width * progress, height: isDragging ? 7 : 4)
+
+                // Color-coded SponsorBlock segments
+                if duration > 0 {
+                    ForEach(sponsorSegments) { seg in
+                        let startFrac = min(1, max(0, seg.startTime / duration))
+                        let endFrac = min(1, max(startFrac, seg.endTime / duration))
+                        let segWidth = max(3, (endFrac - startFrac) * width)
+                        Rectangle()
+                            .fill(seg.category.color)
+                            .frame(width: segWidth, height: isDragging ? 7 : 4)
+                            .offset(x: startFrac * width)
+                    }
+
+                    // Chapter tick marks
+                    ForEach(chapters.dropFirst()) { chapter in
+                        let frac = min(1, max(0, chapter.startSeconds / duration))
+                        Rectangle()
+                            .fill(Color.black.opacity(0.85))
+                            .frame(width: 2, height: isDragging ? 9 : 6)
+                            .offset(x: frac * width)
+                    }
+                }
+
+                // Thumb
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: isDragging ? 16 : 12, height: isDragging ? 16 : 12)
+                    .offset(x: max(0, min(width - 12, width * progress - 6)))
+            }
+            .frame(height: 28)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        isDragging = true
+                        dragFraction = min(1, max(0, value.location.x / width))
+                    }
+                    .onEnded { value in
+                        let finalFraction = min(1, max(0, value.location.x / width))
+                        isDragging = false
+                        if duration > 0 {
+                            onSeek(finalFraction * duration)
+                        }
+                    }
+            )
+        }
+        .frame(height: 28)
+    }
+}
+
+// MARK: - Player Overlay Controls
+
+public struct PlayerOverlayView: View {
+    @Environment(PlayerEngine.self) private var engine
+    @Environment(AppSettings.self) private var settings
+
+    @Binding public var showControls: Bool
+    @Binding public var pipToggleToken: Int
+    @Binding public var showChaptersSheet: Bool
+    public let onDismiss: () -> Void
+
+    private let speeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
+
+    public var body: some View {
+        ZStack {
+            if showControls {
+                Color.black.opacity(0.45)
+                    .ignoresSafeArea()
+                    .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { showControls = false } }
+
+                VStack {
+                    // Top bar
+                    HStack(spacing: 16) {
+                        Button(action: onDismiss) {
+                            Image(systemName: "chevron.down")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(8)
+                        }
+
+                        if engine.isPlayingOffline {
+                            Label("Offline", systemImage: "arrow.down.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.ultraThinMaterial, in: Capsule())
+                        }
+
+                        Spacer()
+
+                        Button {
+                            pipToggleToken += 1
+                        } label: {
+                            Image(systemName: engine.isPiPActive ? "pip.exit" : "pip.enter")
+                                .font(.title3)
+                                .foregroundStyle(.white)
+                        }
+
+                        // Quality & Speed Menu
+                        Menu {
+                            Menu("Quality (\(engine.activeQuality.rawValue))") {
+                                ForEach(VideoQualityPreference.allCases) { quality in
+                                    Button {
+                                        engine.selectQuality(quality)
+                                    } label: {
+                                        if engine.activeQuality == quality {
+                                            Label(quality.rawValue, systemImage: "checkmark")
+                                        } else {
+                                            Text(quality.rawValue)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Menu("Speed (\(String(format: "%.2gx", engine.playbackSpeed)))") {
+                                ForEach(speeds, id: \.self) { speed in
+                                    Button {
+                                        engine.setPlaybackSpeed(speed)
+                                    } label: {
+                                        let label = String(format: "%.2gx", speed)
+                                        if engine.playbackSpeed == speed {
+                                            Label(label, systemImage: "checkmark")
+                                        } else {
+                                            Text(label)
+                                        }
+                                    }
+                                }
+                            }
+
+                            if let chapters = engine.currentVideo?.chapters, !chapters.isEmpty {
+                                Button {
+                                    showChaptersSheet = true
+                                } label: {
+                                    Label("Chapters (\(chapters.count))", systemImage: "list.bullet")
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "gearshape.fill")
+                                .font(.title3)
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+
+                    Spacer()
+
+                    // Center transport controls
+                    HStack(spacing: 42) {
+                        Button { engine.skip(by: -10) } label: {
+                            Image(systemName: "gobackward.10")
+                                .font(.system(size: 28, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+
+                        if engine.isLoading {
+                            ProgressView()
+                                .tint(.white)
+                                .scaleEffect(1.4)
+                        } else {
+                            Button { engine.togglePlayPause() } label: {
+                                Image(systemName: engine.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                                    .font(.system(size: 54))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+
+                        Button { engine.skip(by: 10) } label: {
+                            Image(systemName: "goforward.10")
+                                .font(.system(size: 28, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+
+                    Spacer()
+
+                    // Bottom scrubber & time
+                    VStack(spacing: 4) {
+                        HStack {
+                            Text("\(TimeFormatter.format(seconds: Int(engine.currentTime))) / \(TimeFormatter.format(seconds: Int(engine.duration)))")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.white)
+
+                            if let chapter = engine.currentChapter {
+                                Button {
+                                    showChaptersSheet = true
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text("• \(chapter.title)")
+                                            .lineLimit(1)
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption2)
+                                    }
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.white.opacity(0.9))
+                                }
+                            }
+
+                            Spacer()
+
+                            Button {
+                                withAnimation { engine.isFullscreen.toggle() }
+                            } label: {
+                                Image(systemName: engine.isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+
+                        VideoScrubberBar(
+                            currentTime: engine.currentTime,
+                            bufferedTime: engine.bufferedTime,
+                            duration: engine.duration,
+                            chapters: engine.currentVideo?.chapters ?? [],
+                            sponsorSegments: engine.sponsorSegments,
+                            onSeek: { engine.seek(to: $0) }
+                        )
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 8)
+                }
+            }
+
+            // Floating SponsorBlock Manual Skip Pill or Auto-Skip Undo Toast
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    if let manual = engine.manualSkipSegment {
+                        Button {
+                            engine.performManualSponsorSkip()
+                        } label: {
+                            Label("Skip \(manual.category.displayName)", systemImage: "forward.end.fill")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(manual.category.color.opacity(0.9), in: Capsule())
+                                .foregroundStyle(.black)
+                        }
+                        .padding(.trailing, 12)
+                        .padding(.bottom, showControls ? 54 : 14)
+                    } else if let toast = engine.activeSkipToast {
+                        HStack(spacing: 10) {
+                            Text("Skipped \(toast.category.displayName)")
+                                .font(.caption.weight(.medium))
+                            Button("Undo") {
+                                engine.undoSponsorSkip()
+                            }
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.yellow)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .padding(.trailing, 12)
+                        .padding(.bottom, showControls ? 54 : 14)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Full Video Detail Sheet
+
+public struct VideoDetailView: View {
+    @Environment(PlayerEngine.self) private var engine
+    @Environment(AppSettings.self) private var settings
+    @Environment(DownloadManager.self) private var downloads
+    @Environment(\.modelContext) private var modelContext
+
+    @Query private var subscriptions: [SubscribedChannel]
+    @Query private var playlists: [LocalPlaylist]
+    @Query private var downloadedItems: [DownloadedItem]
+
+    @State private var showControls = true
+    @State private var pipToggleToken = 0
+    @State private var showChaptersSheet = false
+    @State private var showDescriptionExpanded = false
+    @State private var showPlaylistPicker = false
+
+    public init() {}
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            // Video player container
+            ZStack {
+                Color.black
+                if engine.activeQuality == .audioOnly, let thumb = engine.currentVideo?.thumbnailURL {
+                    AsyncImage(url: thumb) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        Color.black
+                    }
+                    .overlay(.black.opacity(0.45))
+                    .overlay(
+                        Label("Audio-Only Mode", systemImage: "headphones")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                    )
+                } else {
+                    VideoPlayerLayerView(
+                        player: engine.player,
+                        autoStartPiP: settings.autoStartPiP,
+                        isPiPActive: Bindable(engine).isPiPActive,
+                        pipToggleToken: $pipToggleToken,
+                        onDoubleTapSeek: { delta in engine.skip(by: delta) }
+                    )
+                }
+
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
+                    }
+
+                PlayerOverlayView(
+                    showControls: $showControls,
+                    pipToggleToken: $pipToggleToken,
+                    showChaptersSheet: $showChaptersSheet,
+                    onDismiss: { engine.isPlayerExpanded = false }
+                )
+            }
+            .frame(maxWidth: .infinity)
+            .aspectRatio(engine.isFullscreen ? nil : 16 / 9, contentMode: .fit)
+            .clipped()
+
+            if !engine.isFullscreen {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let error = engine.errorMessage {
+                            HStack(spacing: 10) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                Text(error)
+                                    .font(.subheadline)
+                                Spacer()
+                                if let vid = engine.currentVideo?.id {
+                                    Button("Retry") { engine.load(videoId: vid) }
+                                        .buttonStyle(.bordered)
+                                }
+                            }
+                            .padding()
+                            .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                        }
+
+                        if let video = engine.currentVideo {
+                            videoHeaderSection(video)
+                            actionBar(video)
+                            descriptionCard(video)
+
+                            if !video.chapters.isEmpty {
+                                chaptersPreview(video.chapters)
+                            }
+
+                            if !video.relatedVideos.isEmpty {
+                                relatedVideosSection(video.relatedVideos)
+                            }
+                        }
+                    }
+                    .padding()
+                }
+            }
+        }
+        .background(Color(.systemBackground))
+        .sheet(isPresented: $showChaptersSheet) {
+            if let chapters = engine.currentVideo?.chapters {
+                NavigationStack {
+                    List(chapters) { chapter in
+                        Button {
+                            engine.seek(to: chapter.startSeconds)
+                            showChaptersSheet = false
+                        } label: {
+                            HStack {
+                                Text(chapter.formattedStart)
+                                    .font(.caption.monospacedDigit())
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
+                                Text(chapter.title)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                if engine.currentChapter?.id == chapter.id {
+                                    Image(systemName: "speaker.wave.2.fill")
+                                        .foregroundStyle(.red)
+                                }
+                            }
+                        }
+                    }
+                    .navigationTitle("Chapters")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Done") { showChaptersSheet = false }
+                        }
+                    }
+                }
+                .presentationDetents([.medium, .large])
+            }
+        }
+        .sheet(isPresented: $showPlaylistPicker) {
+            if let video = engine.currentVideo {
+                PlaylistPickerSheet(video: video.summary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func videoHeaderSection(_ video: VideoDetails) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(video.title)
+                .font(.headline)
+
+            HStack(spacing: 8) {
+                if let views = video.viewCountText {
+                    Text(views)
+                }
+                if let published = video.publishedText {
+                    Text("• \(published)")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+            // Channel row + Subscribe button
+            HStack(spacing: 10) {
+                AsyncImage(url: video.channelAvatarURL) { img in
+                    img.resizable().scaledToFill()
+                } placeholder: {
+                    Circle().fill(.secondary.opacity(0.25))
+                }
+                .frame(width: 38, height: 38)
+                .clipShape(Circle())
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(video.channelName)
+                        .font(.subheadline.weight(.semibold))
+                    if let subs = video.subscriberCountText {
+                        Text(subs)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Spacer()
+
+                let isSubscribed = subscriptions.contains { $0.channelId == video.channelId }
+                Button(isSubscribed ? "Subscribed" : "Subscribe") {
+                    toggleSubscription(video)
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(isSubscribed ? Color(.secondarySystemFill) : Color.primary, in: Capsule())
+                .foregroundStyle(isSubscribed ? Color.primary : Color(.systemBackground))
+                .disabled(video.channelId.isEmpty)
+            }
+            .padding(.top, 4)
+
+            // Return YouTube Dislike pill & ratio bar
+            if let ryd = engine.dislikeInfo {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 14) {
+                        Label(NumberFormatterHelper.compact(ryd.likes), systemImage: "hand.thumbsup.fill")
+                        Label(NumberFormatterHelper.compact(ryd.dislikes), systemImage: "hand.thumbsdown.fill")
+                        Spacer()
+                        Text("\(Int(ryd.likeRatio * 100))% liked")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.caption.weight(.medium))
+
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.secondary.opacity(0.25))
+                            Capsule()
+                                .fill(Color.accentColor)
+                                .frame(width: geo.size.width * ryd.likeRatio)
+                        }
+                    }
+                    .frame(height: 4)
+                }
+                .padding(.top, 4)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func actionBar(_ video: VideoDetails) -> some View {
+        let isDownloaded = downloadedItems.contains { $0.videoId == video.id }
+        let activeProgress = downloads.activeDownloads[video.id]
+
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                Button {
+                    addToWatchLater(video.summary)
+                } label: {
+                    Label("Watch Later", systemImage: "clock")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color(.secondarySystemFill), in: Capsule())
+                }
+
+                Button {
+                    showPlaylistPicker = true
+                } label: {
+                    Label("Save", systemImage: "text.badge.plus")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color(.secondarySystemFill), in: Capsule())
+                }
+
+                // Download menu (Video or Audio Only)
+                if let progress = activeProgress {
+                    Button {
+                        downloads.cancelDownload(videoId: video.id)
+                    } label: {
+                        Label("\(Int(progress.progress * 100))% • Cancel", systemImage: "xmark.circle")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.accentColor.opacity(0.2), in: Capsule())
+                    }
+                } else if isDownloaded {
+                    Label("Downloaded", systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.green)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.green.opacity(0.15), in: Capsule())
+                } else {
+                    Menu {
+                        Button {
+                            if let streams = engine.currentStreams {
+                                downloads.startDownload(video: video, streams: streams, kind: .video, modelContext: modelContext)
+                            }
+                        } label: {
+                            Label("Download Video", systemImage: "film")
+                        }
+                        Button {
+                            if let streams = engine.currentStreams {
+                                downloads.startDownload(video: video, streams: streams, kind: .audio, modelContext: modelContext)
+                            }
+                        } label: {
+                            Label("Download Audio Only (M4A)", systemImage: "headphones")
+                        }
+                    } label: {
+                        Label("Download", systemImage: "arrow.down.circle")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color(.secondarySystemFill), in: Capsule())
+                    }
+                    .disabled(engine.currentStreams == nil)
+                }
+
+                ShareLink(item: video.summary.watchURL) {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color(.secondarySystemFill), in: Capsule())
+                }
+            }
+            .foregroundStyle(.primary)
+        }
+    }
+
+    @ViewBuilder
+    private func descriptionCard(_ video: VideoDetails) -> some View {
+        if !video.description.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(video.description)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(showDescriptionExpanded ? nil : 3)
+                Text(showDescriptionExpanded ? "Show less" : "Show more")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+            .onTapGesture {
+                withAnimation { showDescriptionExpanded.toggle() }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func chaptersPreview(_ chapters: [VideoChapter]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Chapters")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Button("See all") { showChaptersSheet = true }
+                    .font(.caption)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(chapters) { ch in
+                        Button {
+                            engine.seek(to: ch.startSeconds)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(ch.formattedStart)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                Text(ch.title)
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(
+                                engine.currentChapter?.id == ch.id
+                                    ? Color.accentColor.opacity(0.2)
+                                    : Color(.secondarySystemBackground),
+                                in: RoundedRectangle(cornerRadius: 10)
+                            )
+                        }
+                        .foregroundStyle(.primary)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func relatedVideosSection(_ related: [VideoSummary]) -> some View {
+        let filtered = settings.hideShorts ? related.filter { !$0.isShort } : related
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Up Next")
+                .font(.subheadline.weight(.semibold))
+            ForEach(filtered) { item in
+                VideoRowCard(video: item)
+                    .onTapGesture {
+                        engine.play(video: item, expand: true)
+                    }
+            }
+        }
+    }
+
+    private func toggleSubscription(_ video: VideoDetails) {
+        guard !video.channelId.isEmpty else { return }
+        if let existing = subscriptions.first(where: { $0.channelId == video.channelId }) {
+            modelContext.delete(existing)
+        } else {
+            let sub = SubscribedChannel(
+                channelId: video.channelId,
+                name: video.channelName,
+                avatarURLString: video.channelAvatarURL?.absoluteString
+            )
+            modelContext.insert(sub)
+        }
+        try? modelContext.save()
+    }
+
+    private func addToWatchLater(_ video: VideoSummary) {
+        let watchLater: LocalPlaylist
+        if let existing = playlists.first(where: { $0.isSystemWatchLater }) {
+            watchLater = existing
+        } else {
+            watchLater = LocalPlaylist(name: "Watch Later", isSystemWatchLater: true)
+            modelContext.insert(watchLater)
+        }
+        guard !watchLater.items.contains(where: { $0.videoId == video.id }) else { return }
+        let item = PlaylistItem(
+            videoId: video.id,
+            title: video.title,
+            channelId: video.channelId,
+            channelName: video.channelName,
+            thumbnailURLString: video.bestThumbnailURL?.absoluteString,
+            durationSeconds: video.durationSeconds ?? 0,
+            sortOrder: watchLater.items.count,
+            playlist: watchLater
+        )
+        watchLater.items.append(item)
+        try? modelContext.save()
+    }
+}
+
+// MARK: - Playlist Picker Sheet
+
+public struct PlaylistPickerSheet: View {
+    public let video: VideoSummary
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \LocalPlaylist.createdAt) private var playlists: [LocalPlaylist]
+    @State private var newPlaylistName = ""
+
+    public var body: some View {
+        NavigationStack {
+            List {
+                Section("Add to Playlist") {
+                    ForEach(playlists) { playlist in
+                        let contains = playlist.items.contains { $0.videoId == video.id }
+                        Button {
+                            toggle(playlist: playlist, contains: contains)
+                        } label: {
+                            HStack {
+                                Label(playlist.name, systemImage: playlist.isSystemWatchLater ? "clock" : "music.note.list")
+                                Spacer()
+                                if contains {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                        }
+                        .foregroundStyle(.primary)
+                    }
+                }
+
+                Section("Create New Playlist") {
+                    HStack {
+                        TextField("Playlist name", text: $newPlaylistName)
+                        Button("Create") {
+                            let trimmed = newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !trimmed.isEmpty else { return }
+                            let pl = LocalPlaylist(name: trimmed)
+                            modelContext.insert(pl)
+                            toggle(playlist: pl, contains: false)
+                            newPlaylistName = ""
+                        }
+                        .disabled(newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .navigationTitle("Save to Playlist")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private func toggle(playlist: LocalPlaylist, contains: Bool) {
+        if contains {
+            playlist.items.removeAll { $0.videoId == video.id }
+        } else {
+            let item = PlaylistItem(
+                videoId: video.id,
+                title: video.title,
+                channelId: video.channelId,
+                channelName: video.channelName,
+                thumbnailURLString: video.bestThumbnailURL?.absoluteString,
+                durationSeconds: video.durationSeconds ?? 0,
+                sortOrder: playlist.items.count,
+                playlist: playlist
+            )
+            playlist.items.append(item)
+        }
+        try? modelContext.save()
+    }
+}
+
+// MARK: - Persistent Mini-Player Bar
+
+public struct MiniPlayerBar: View {
+    @Environment(PlayerEngine.self) private var engine
+
+    public init() {}
+
+    public var body: some View {
+        if let video = engine.currentVideo, !engine.isPlayerExpanded {
+            HStack(spacing: 10) {
+                AsyncImage(url: video.thumbnailURL ?? video.summary.bestThumbnailURL) { img in
+                    img.resizable().scaledToFill()
+                } placeholder: {
+                    Color.secondary.opacity(0.2)
+                }
+                .frame(width: 64, height: 36)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(video.title)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                    Text(video.channelName)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Button {
+                    engine.togglePlayPause()
+                } label: {
+                    Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title3)
+                        .padding(6)
+                }
+
+                Button {
+                    engine.stopAndClear()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(6)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 6)
+            .onTapGesture {
+                engine.isPlayerExpanded = true
+            }
+        }
+    }
+}
+
+// MARK: - Reusable Video Card
+
+public struct VideoRowCard: View {
+    public let video: VideoSummary
+    public var watchProgress: Double? = nil
+
+    public init(video: VideoSummary, watchProgress: Double? = nil) {
+        self.video = video
+        self.watchProgress = watchProgress
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack(alignment: .bottomTrailing) {
+                Color.secondary.opacity(0.2)
+                    .aspectRatio(16 / 9, contentMode: .fit)
+                    .overlay {
+                        AsyncImage(url: video.bestThumbnailURL) { img in
+                            img.resizable().scaledToFill()
+                        } placeholder: {
+                            Color.clear
+                        }
+                    }
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                if let duration = video.formattedDuration {
+                    Text(duration)
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(video.isLive ? Color.red : Color.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 5))
+                        .foregroundStyle(.white)
+                        .padding(8)
+                }
+
+                if let progress = watchProgress, progress > 0.02 {
+                    GeometryReader { geo in
+                        VStack {
+                            Spacer()
+                            ZStack(alignment: .leading) {
+                                Rectangle().fill(.black.opacity(0.4))
+                                Rectangle().fill(.red).frame(width: geo.size.width * min(1, progress))
+                            }
+                            .frame(height: 3)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+            }
+
+            HStack(alignment: .top, spacing: 10) {
+                if let avatar = video.channelAvatarURL {
+                    AsyncImage(url: avatar) { img in
+                        img.resizable().scaledToFill()
+                    } placeholder: {
+                        Circle().fill(.secondary.opacity(0.2))
+                    }
+                    .frame(width: 34, height: 34)
+                    .clipShape(Circle())
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(video.title)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(2)
+                        .foregroundStyle(.primary)
+
+                    HStack(spacing: 4) {
+                        Text(video.channelName)
+                        if let views = video.viewCountText {
+                            Text("• \(views)")
+                        }
+                        if let pub = video.publishedText {
+                            Text("• \(pub)")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
+            }
+        }
+    }
+}

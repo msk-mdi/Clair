@@ -1,0 +1,263 @@
+import Foundation
+import AVFoundation
+import UniformTypeIdentifiers
+import OSLog
+
+private let loaderLogger = Logger(subsystem: "com.clair.Clair", category: "ResourceLoader")
+
+/// Proxies AVPlayer byte-range requests to YouTube's `googlevideo.com` in 2 MB chunks
+/// with the exact InnerTube client `User-Agent` header, avoiding 403 rejections on full-file reads.
+public final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
+    public static let customScheme = "clair-stream"
+
+    private let originalURL: URL
+    private let userAgent: String?
+    private let contentUTI: String
+    private let session: URLSession
+    private let chunkSize: Int64 = 2 * 1024 * 1024 // 2 MB per Range request
+
+    private let lock = NSLock()
+    private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private var cachedContentLength: Int64?
+
+    public init(originalURL: URL, userAgent: String?, isAudioOnly: Bool = false) {
+        self.originalURL = originalURL
+        self.userAgent = userAgent
+        self.contentUTI = isAudioOnly ? UTType.mpeg4Audio.identifier : UTType.mpeg4Movie.identifier
+        let config = URLSessionConfiguration.default
+        config.httpMaximumConnectionsPerHost = 4
+        self.session = URLSession(configuration: config)
+        if let components = URLComponents(url: originalURL, resolvingAgainstBaseURL: false),
+           let clenStr = components.queryItems?.first(where: { $0.name == "clen" })?.value,
+           let clen = Int64(clenStr) {
+            self.cachedContentLength = clen
+        }
+        super.init()
+    }
+
+    public static func proxiedURL(for url: URL) -> URL? {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        components.scheme = customScheme
+        return components.url
+    }
+
+    public func cancelAll() {
+        lock.lock()
+        let tasks = Array(activeTasks.values)
+        activeTasks.removeAll()
+        lock.unlock()
+        tasks.forEach { $0.cancel() }
+    }
+
+    public func resourceLoader(
+        _ resourceLoader: AVAssetResourceLoader,
+        shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest
+    ) -> Bool {
+        let key = ObjectIdentifier(loadingRequest)
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.handle(loadingRequest: loadingRequest)
+            self.removeTask(for: key)
+        }
+        storeTask(task, for: key)
+        return true
+    }
+
+    public func resourceLoader(
+        _ resourceLoader: AVAssetResourceLoader,
+        didCancel loadingRequest: AVAssetResourceLoadingRequest
+    ) {
+        let key = ObjectIdentifier(loadingRequest)
+        lock.lock()
+        let task = activeTasks.removeValue(forKey: key)
+        lock.unlock()
+        task?.cancel()
+    }
+
+    private func handle(loadingRequest: AVAssetResourceLoadingRequest) async {
+        guard !loadingRequest.isCancelled else { return }
+
+        // If AVPlayer only wants content info (or wants content info + data)
+        if let infoRequest = loadingRequest.contentInformationRequest, loadingRequest.dataRequest == nil {
+            do {
+                let (_, totalLength) = try await fetchRange(start: 0, end: 1)
+                infoRequest.contentType = contentUTI
+                infoRequest.isByteRangeAccessSupported = true
+                if let total = totalLength {
+                    infoRequest.contentLength = total
+                }
+                loadingRequest.finishLoading()
+            } catch {
+                if !Task.isCancelled && !loadingRequest.isCancelled {
+                    loaderLogger.error("ContentInfo request failed: \(error.localizedDescription, privacy: .public)")
+                    loadingRequest.finishLoading(with: error)
+                }
+            }
+            return
+        }
+
+        guard let dataRequest = loadingRequest.dataRequest else {
+            loadingRequest.finishLoading()
+            return
+        }
+
+        var currentOffset = dataRequest.currentOffset
+        let requestedLength = Int64(dataRequest.requestedLength)
+        let requestsAllToEnd = dataRequest.requestsAllDataToEndOfResource
+        var targetEnd: Int64? = requestsAllToEnd ? nil : (dataRequest.requestedOffset + requestedLength - 1)
+
+        do {
+            while !Task.isCancelled && !loadingRequest.isCancelled {
+                if let end = targetEnd, currentOffset > end {
+                    break
+                }
+
+                let chunkEnd: Int64
+                if let end = targetEnd {
+                    chunkEnd = min(currentOffset + chunkSize - 1, end)
+                } else {
+                    chunkEnd = currentOffset + chunkSize - 1
+                }
+
+                let (data, totalLength) = try await fetchRange(start: currentOffset, end: chunkEnd)
+
+                if let total = totalLength {
+                    setCachedContentLength(total)
+                    if let infoRequest = loadingRequest.contentInformationRequest {
+                        infoRequest.contentType = contentUTI
+                        infoRequest.isByteRangeAccessSupported = true
+                        infoRequest.contentLength = total
+                    }
+                    if targetEnd == nil {
+                        targetEnd = total - 1
+                    } else if let end = targetEnd {
+                        targetEnd = min(end, total - 1)
+                    }
+                } else if let infoRequest = loadingRequest.contentInformationRequest {
+                    infoRequest.contentType = contentUTI
+                    infoRequest.isByteRangeAccessSupported = true
+                    if let cached = getCachedContentLength() {
+                        infoRequest.contentLength = cached
+                    }
+                }
+
+                guard !Task.isCancelled && !loadingRequest.isCancelled else { return }
+
+                if data.isEmpty {
+                    break
+                }
+
+                dataRequest.respond(with: data)
+                currentOffset += Int64(data.count)
+
+                if let total = totalLength ?? getCachedContentLength(), currentOffset >= total {
+                    break
+                }
+                if Int64(data.count) < (chunkEnd - (currentOffset - Int64(data.count)) + 1) {
+                    // Server returned fewer bytes than requested (EOF)
+                    break
+                }
+            }
+
+            if !Task.isCancelled && !loadingRequest.isCancelled {
+                loadingRequest.finishLoading()
+            }
+        } catch {
+            if !Task.isCancelled && !loadingRequest.isCancelled {
+                loaderLogger.error("Data chunk request failed at offset \(currentOffset): \(error.localizedDescription, privacy: .public)")
+                loadingRequest.finishLoading(with: error)
+            }
+        }
+    }
+
+    private func fetchRange(start: Int64, end: Int64) async throws -> (Data, Int64?) {
+        // googlevideo.com prefers the `range=start-end` query parameter over the HTTP Range header
+        let requestURL: URL
+        if var components = URLComponents(url: originalURL, resolvingAgainstBaseURL: false) {
+            var items = (components.queryItems ?? []).filter { $0.name != "range" }
+            items.append(URLQueryItem(name: "range", value: "\(start)-\(end)"))
+            components.queryItems = items
+            requestURL = components.url ?? originalURL
+        } else {
+            requestURL = originalURL
+        }
+
+        var request = URLRequest(url: requestURL)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 15
+        if let userAgent, !userAgent.isEmpty {
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        }
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        guard (200...299).contains(http.statusCode) else {
+            loaderLogger.error("googlevideo chunk HTTP \(http.statusCode) for range=\(start)-\(end)")
+            throw NSError(
+                domain: "YouTubeResourceLoader",
+                code: http.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: "Stream HTTP \(http.statusCode)"]
+            )
+        }
+
+        var totalLength = getCachedContentLength() ?? parseContentRangeTotal(from: http)
+        if totalLength == nil {
+            // No `clen` in the URL (seen on ANDROID itag=18) and `&range=` replies carry no Content-Range total:
+            // their Content-Length is the chunk size, which AVPlayer would take as the whole file ("Cannot Open").
+            totalLength = await fetchTotalLengthViaHEAD()
+        }
+        if let totalLength { setCachedContentLength(totalLength) }
+        return (data, totalLength)
+    }
+
+    private func fetchTotalLengthViaHEAD() async -> Int64? {
+        var request = URLRequest(url: originalURL)
+        request.httpMethod = "HEAD"
+        request.timeoutInterval = 15
+        if let userAgent, !userAgent.isEmpty {
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        }
+        guard let (_, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              http.expectedContentLength > 0 else {
+            loaderLogger.error("Could not determine stream length via HEAD")
+            return nil
+        }
+        return http.expectedContentLength
+    }
+
+    private func parseContentRangeTotal(from response: HTTPURLResponse) -> Int64? {
+        // Content-Range: bytes 0-1/54130535
+        guard let contentRange = response.value(forHTTPHeaderField: "Content-Range"),
+              let slashIndex = contentRange.lastIndex(of: "/") else { return nil }
+        let totalStr = contentRange[contentRange.index(after: slashIndex)...]
+        return Int64(totalStr.trimmingCharacters(in: .whitespaces))
+    }
+
+    private func storeTask(_ task: Task<Void, Never>, for key: ObjectIdentifier) {
+        lock.lock()
+        activeTasks[key] = task
+        lock.unlock()
+    }
+
+    private func removeTask(for key: ObjectIdentifier) {
+        lock.lock()
+        activeTasks.removeValue(forKey: key)
+        lock.unlock()
+    }
+
+    private func setCachedContentLength(_ value: Int64) {
+        lock.lock()
+        cachedContentLength = value
+        lock.unlock()
+    }
+
+    private func getCachedContentLength() -> Int64? {
+        lock.lock()
+        defer { lock.unlock() }
+        return cachedContentLength
+    }
+}

@@ -1,0 +1,646 @@
+import Foundation
+
+public enum InnerTubeError: Error, LocalizedError, Sendable {
+    case invalidURL
+    case httpError(Int)
+    case unplayable(status: String, reason: String?)
+    case decodingFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidURL: return "Invalid YouTube endpoint URL."
+        case .httpError(let code): return "YouTube API returned HTTP \(code)."
+        case .unplayable(let status, let reason):
+            return reason ?? "Video is unplayable (\(status))."
+        case .decodingFailed(let detail): return "Failed to parse YouTube response: \(detail)"
+        }
+    }
+}
+
+public enum InnerTubeParsers {
+    private static let adRendererKeys: Set<String> = [
+        "adSlotRenderer",
+        "promotedSparklesWebRenderer",
+        "promotedSparklesTextSearchRenderer",
+        "promotedVideoRenderer",
+        "inFeedAdLayoutRenderer",
+        "statementBannerRenderer",
+        "brandVideoSingletonRenderer",
+        "adPlacements",
+        "playerAds"
+    ]
+
+    // MARK: - /player
+
+    public static func parsePlayer(data: Data) throws -> (VideoDetails, PlaybackStreams) {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw InnerTubeError.decodingFailed("Expected root JSON object")
+        }
+
+        if let playability = root["playabilityStatus"] as? [String: Any] {
+            let status = playability["status"] as? String ?? "UNKNOWN"
+            if status != "OK" {
+                let reason = playability["reason"] as? String
+                    ?? (playability["errorScreen"] as? [String: Any])
+                        .flatMap { extractText($0) }
+                throw InnerTubeError.unplayable(status: status, reason: reason)
+            }
+        }
+
+        guard let detailsDict = root["videoDetails"] as? [String: Any] else {
+            throw InnerTubeError.decodingFailed("Missing videoDetails")
+        }
+
+        let videoId = detailsDict["videoId"] as? String ?? ""
+        let title = detailsDict["title"] as? String ?? "Untitled Video"
+        let channelId = detailsDict["channelId"] as? String ?? ""
+        let author = detailsDict["author"] as? String ?? "Unknown Channel"
+        let lengthSeconds = Int(detailsDict["lengthSeconds"] as? String ?? "0") ?? 0
+        let viewCount = Int(detailsDict["viewCount"] as? String ?? "")
+        let description = detailsDict["shortDescription"] as? String ?? ""
+        let isLive = detailsDict["isLiveContent"] as? Bool ?? false
+        let thumbnailURL = extractBestThumbnailURL(from: detailsDict["thumbnail"] as? [String: Any])
+
+        // Deliberately ignore root["adPlacements"], root["playerAds"], root["adSlots"]
+        let streams = parseStreamingData(root["streamingData"] as? [String: Any])
+        let descriptionChapters = extractChaptersFromDescription(description)
+
+        let details = VideoDetails(
+            id: videoId,
+            title: title,
+            channelId: channelId,
+            channelName: author,
+            thumbnailURL: thumbnailURL,
+            durationSeconds: lengthSeconds,
+            viewCount: viewCount,
+            viewCountText: viewCount.map { NumberFormatterHelper.compact($0) + " views" },
+            description: description,
+            isLive: isLive,
+            chapters: descriptionChapters
+        )
+
+        return (details, streams)
+    }
+
+    private static func parseStreamingData(_ dict: [String: Any]?) -> PlaybackStreams {
+        guard let dict else { return PlaybackStreams() }
+
+        let hlsURL = (dict["hlsManifestUrl"] as? String).flatMap(URL.init(string:))
+        var progressive: [MediaStream] = []
+        var adaptiveVideo: [MediaStream] = []
+        var adaptiveAudio: [MediaStream] = []
+
+        if let formats = dict["formats"] as? [[String: Any]] {
+            for item in formats {
+                if let stream = parseStream(item, isProgressive: true) {
+                    progressive.append(stream)
+                }
+            }
+        }
+
+        if let adaptive = dict["adaptiveFormats"] as? [[String: Any]] {
+            for item in adaptive {
+                if let stream = parseStream(item, isProgressive: false) {
+                    if stream.isAudioOnly {
+                        adaptiveAudio.append(stream)
+                    } else {
+                        adaptiveVideo.append(stream)
+                    }
+                }
+            }
+        }
+
+        return PlaybackStreams(
+            hlsManifestURL: hlsURL,
+            progressiveFormats: progressive,
+            adaptiveVideoFormats: adaptiveVideo,
+            adaptiveAudioFormats: adaptiveAudio
+        )
+    }
+
+    private static func parseStream(_ item: [String: Any], isProgressive: Bool) -> MediaStream? {
+        guard let urlStr = item["url"] as? String, let url = URL(string: urlStr) else {
+            return nil
+        }
+        let itag = item["itag"] as? Int ?? 0
+        let mimeType = item["mimeType"] as? String ?? ""
+        let qualityLabel = item["qualityLabel"] as? String
+        let height = item["height"] as? Int
+        let bitrate = item["bitrate"] as? Int
+        let isAudio = mimeType.lowercased().hasPrefix("audio/")
+
+        return MediaStream(
+            itag: itag,
+            url: url,
+            mimeType: mimeType,
+            qualityLabel: qualityLabel,
+            height: height,
+            bitrate: bitrate,
+            isAudioOnly: isAudio,
+            isProgressive: isProgressive
+        )
+    }
+
+    // MARK: - /next
+
+    public static func parseNext(data: Data) throws -> NextMetadata {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw InnerTubeError.decodingFailed("Expected root JSON object")
+        }
+
+        var channelId: String?
+        var channelAvatarURL: URL?
+        var subscriberCountText: String?
+        var viewCountText: String?
+        var publishedText: String?
+        var likeCount: Int?
+        var chapters: [VideoChapter] = []
+        var relatedVideos: [VideoSummary] = []
+
+        // Traverse primary & secondary results
+        let twoColumn = ((root["contents"] as? [String: Any])?["twoColumnWatchNextResults"] as? [String: Any])
+
+        if let primaryContents = ((twoColumn?["results"] as? [String: Any])?["results"] as? [String: Any])?["contents"] as? [[String: Any]] {
+            for block in primaryContents {
+                if let primaryInfo = block["videoPrimaryInfoRenderer"] as? [String: Any] {
+                    if let vc = (primaryInfo["viewCount"] as? [String: Any])?["videoViewCountRenderer"] as? [String: Any] {
+                        viewCountText = extractText(vc["shortViewCount"]) ?? extractText(vc["viewCount"])
+                    }
+                    publishedText = extractText(primaryInfo["dateText"]) ?? extractText(primaryInfo["relativeDateText"])
+                    likeCount = extractLikeCount(from: primaryInfo)
+                }
+                if let secondaryInfo = block["videoSecondaryInfoRenderer"] as? [String: Any],
+                   let owner = (secondaryInfo["owner"] as? [String: Any])?["videoOwnerRenderer"] as? [String: Any] {
+                    channelAvatarURL = extractBestThumbnailURL(from: owner["thumbnail"] as? [String: Any])
+                    subscriberCountText = extractText(owner["subscriberCountText"])
+                    channelId = (((owner["navigationEndpoint"] as? [String: Any])?["browseEndpoint"] as? [String: Any])?["browseId"] as? String)
+                }
+            }
+        }
+
+        if let secondaryResults = ((twoColumn?["secondaryResults"] as? [String: Any])?["secondaryResults"] as? [String: Any])?["results"] as? [[String: Any]] {
+            for item in secondaryResults {
+                if containsAdRenderer(item) { continue }
+                if let compact = item["compactVideoRenderer"] as? [String: Any],
+                   let video = parseVideoRenderer(compact, isShortHint: false) {
+                    relatedVideos.append(video)
+                } else if let lockup = item["lockupViewModel"] as? [String: Any],
+                          let video = parseLockupViewModel(lockup) {
+                    relatedVideos.append(video)
+                }
+            }
+        }
+
+        // Chapters from engagementPanels -> macroMarkersListRenderer
+        if let panels = root["engagementPanels"] as? [[String: Any]] {
+            chapters = extractMacroMarkersChapters(from: panels)
+        }
+
+        return NextMetadata(
+            channelId: channelId,
+            channelAvatarURL: channelAvatarURL,
+            subscriberCountText: subscriberCountText,
+            viewCountText: viewCountText,
+            publishedText: publishedText,
+            likeCount: likeCount,
+            chapters: chapters,
+            relatedVideos: relatedVideos
+        )
+    }
+
+    // MARK: - /search
+
+    public static func parseSearch(data: Data) throws -> SearchPage {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw InnerTubeError.decodingFailed("Expected root JSON object")
+        }
+
+        var items: [SearchItem] = []
+        var continuation: String?
+
+        collectSearchItems(from: root, items: &items, continuation: &continuation)
+        return SearchPage(items: deduplicateSearchItems(items), continuationToken: continuation)
+    }
+
+    // MARK: - /browse
+
+    public static func parseBrowse(data: Data) throws -> BrowsePage {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw InnerTubeError.decodingFailed("Expected root JSON object")
+        }
+
+        var videos: [VideoSummary] = []
+        var continuation: String?
+        var channelHeader: ChannelSummary?
+        var bannerURL: URL?
+
+        if let header = root["header"] as? [String: Any] {
+            if let c4 = header["c4TabbedHeaderRenderer"] as? [String: Any] {
+                let id = c4["channelId"] as? String ?? ""
+                let name = c4["title"] as? String ?? ""
+                let handle = extractText(c4["channelHandleText"])
+                let subs = extractText(c4["subscriberCountText"])
+                let avatar = extractBestThumbnailURL(from: c4["avatar"] as? [String: Any])
+                bannerURL = extractBestThumbnailURL(from: c4["banner"] as? [String: Any])
+                if !name.isEmpty {
+                    channelHeader = ChannelSummary(id: id, name: name, handle: handle, avatarURL: avatar, subscriberCountText: subs)
+                }
+            } else if let pageHeader = (header["pageHeaderRenderer"] as? [String: Any])?["content"] as? [String: Any],
+                      let vm = pageHeader["pageHeaderViewModel"] as? [String: Any] {
+                let title = ((vm["title"] as? [String: Any])?["dynamicTextViewModel"] as? [String: Any])
+                    .flatMap { ($0["text"] as? [String: Any])?["content"] as? String } ?? ""
+                let avatarSources = (((((vm["image"] as? [String: Any])?["decoratedAvatarViewModel"] as? [String: Any])?["avatar"] as? [String: Any])?["avatarViewModel"] as? [String: Any])?["image"] as? [String: Any])?["sources"] as? [[String: Any]]
+                let avatar = avatarSources?.last.flatMap { $0["url"] as? String }.flatMap(normalizeURL)
+                let bannerSources = ((vm["banner"] as? [String: Any])?["imageBannerViewModel"] as? [String: Any])
+                    .flatMap { ($0["image"] as? [String: Any])?["sources"] as? [[String: Any]] }
+                bannerURL = bannerSources?.last.flatMap { $0["url"] as? String }.flatMap(normalizeURL)
+                let id = (((root["metadata"] as? [String: Any])?["channelMetadataRenderer"] as? [String: Any])?["externalId"] as? String) ?? ""
+                if !title.isEmpty {
+                    channelHeader = ChannelSummary(id: id, name: title, avatarURL: avatar)
+                }
+            }
+        }
+
+        collectBrowseVideos(from: root, videos: &videos, continuation: &continuation)
+        return BrowsePage(
+            videos: deduplicateVideos(videos),
+            channelHeader: channelHeader,
+            bannerURL: bannerURL,
+            continuationToken: continuation
+        )
+    }
+
+    // MARK: - Description Chapters
+
+    public static func extractChaptersFromDescription(_ description: String) -> [VideoChapter] {
+        let pattern = #"(?m)^\s*(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s*[-–—:|]?\s+(.+?)\s*$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let nsRange = NSRange(description.startIndex..<description.endIndex, in: description)
+        let matches = regex.matches(in: description, range: nsRange)
+
+        var chapters: [VideoChapter] = []
+        for match in matches {
+            guard match.numberOfRanges >= 5,
+                  let minRange = Range(match.range(at: 2), in: description),
+                  let secRange = Range(match.range(at: 3), in: description),
+                  let titleRange = Range(match.range(at: 4), in: description),
+                  let minutes = Int(description[minRange]),
+                  let seconds = Int(description[secRange]) else { continue }
+
+            var hours = 0
+            if match.range(at: 1).location != NSNotFound,
+               let hourRange = Range(match.range(at: 1), in: description) {
+                hours = Int(description[hourRange]) ?? 0
+            }
+            let totalSeconds = Double(hours * 3600 + minutes * 60 + seconds)
+            let title = String(description[titleRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !title.isEmpty {
+                chapters.append(VideoChapter(title: title, startSeconds: totalSeconds))
+            }
+        }
+
+        let sorted = chapters.sorted { $0.startSeconds < $1.startSeconds }
+        return sorted.count >= 2 ? sorted : []
+    }
+
+    // MARK: - Recursive Traversal Helpers
+
+    private static func containsAdRenderer(_ dict: [String: Any]) -> Bool {
+        for key in adRendererKeys {
+            if dict[key] != nil { return true }
+        }
+        return false
+    }
+
+    private static func collectSearchItems(from node: Any, items: inout [SearchItem], continuation: inout String?) {
+        if let array = node as? [Any] {
+            for element in array {
+                collectSearchItems(from: element, items: &items, continuation: &continuation)
+            }
+            return
+        }
+        guard let dict = node as? [String: Any] else { return }
+        if containsAdRenderer(dict) { return }
+
+        if let videoDict = dict["videoRenderer"] as? [String: Any],
+           let video = parseVideoRenderer(videoDict, isShortHint: false) {
+            items.append(.video(video))
+            return
+        }
+        if let lockup = dict["lockupViewModel"] as? [String: Any],
+           let video = parseLockupViewModel(lockup) {
+            items.append(.video(video))
+            return
+        }
+        if let reelDict = dict["reelItemRenderer"] as? [String: Any],
+           let video = parseReelRenderer(reelDict) {
+            items.append(.video(video))
+            return
+        }
+        if let shortsVM = dict["shortsLockupViewModel"] as? [String: Any],
+           let video = parseShortsLockup(shortsVM) {
+            items.append(.video(video))
+            return
+        }
+        if let channelDict = dict["channelRenderer"] as? [String: Any],
+           let channel = parseChannelRenderer(channelDict) {
+            items.append(.channel(channel))
+            return
+        }
+        if continuation == nil, let token = extractContinuationToken(from: dict) {
+            continuation = token
+        }
+
+        for (key, value) in dict {
+            if adRendererKeys.contains(key) { continue }
+            collectSearchItems(from: value, items: &items, continuation: &continuation)
+        }
+    }
+
+    private static func collectBrowseVideos(from node: Any, videos: inout [VideoSummary], continuation: inout String?) {
+        if let array = node as? [Any] {
+            for element in array {
+                collectBrowseVideos(from: element, videos: &videos, continuation: &continuation)
+            }
+            return
+        }
+        guard let dict = node as? [String: Any] else { return }
+        if containsAdRenderer(dict) { return }
+
+        if let videoDict = dict["videoRenderer"] as? [String: Any] ?? dict["gridVideoRenderer"] as? [String: Any],
+           let video = parseVideoRenderer(videoDict, isShortHint: false) {
+            videos.append(video)
+            return
+        }
+        if let lockup = dict["lockupViewModel"] as? [String: Any],
+           let video = parseLockupViewModel(lockup) {
+            videos.append(video)
+            return
+        }
+        if let reelDict = dict["reelItemRenderer"] as? [String: Any],
+           let video = parseReelRenderer(reelDict) {
+            videos.append(video)
+            return
+        }
+        if let shortsVM = dict["shortsLockupViewModel"] as? [String: Any],
+           let video = parseShortsLockup(shortsVM) {
+            videos.append(video)
+            return
+        }
+        if continuation == nil, let token = extractContinuationToken(from: dict) {
+            continuation = token
+        }
+
+        for (key, value) in dict {
+            if adRendererKeys.contains(key) { continue }
+            collectBrowseVideos(from: value, videos: &videos, continuation: &continuation)
+        }
+    }
+
+    private static func parseVideoRenderer(_ dict: [String: Any], isShortHint: Bool) -> VideoSummary? {
+        guard let videoId = dict["videoId"] as? String, !videoId.isEmpty else { return nil }
+        let title = extractText(dict["title"]) ?? "Untitled"
+        let ownerRuns = ((dict["ownerText"] as? [String: Any])?["runs"] as? [[String: Any]])
+            ?? ((dict["longBylineText"] as? [String: Any])?["runs"] as? [[String: Any]])
+            ?? ((dict["shortBylineText"] as? [String: Any])?["runs"] as? [[String: Any]])
+        let channelName = ownerRuns?.first?["text"] as? String ?? "Unknown Channel"
+        let channelId = (((ownerRuns?.first?["navigationEndpoint"] as? [String: Any])?["browseEndpoint"] as? [String: Any])?["browseId"] as? String) ?? ""
+        let avatar = extractBestThumbnailURL(from: (((dict["channelThumbnailSupportedRenderers"] as? [String: Any])?["channelThumbnailWithLinkRenderer"] as? [String: Any])?["thumbnail"] as? [String: Any]))
+        let thumbnail = extractBestThumbnailURL(from: dict["thumbnail"] as? [String: Any])
+        let lengthText = extractText(dict["lengthText"])
+        let durationSeconds = lengthText.flatMap(TimeFormatter.parseDuration)
+        let viewCountText = extractText(dict["shortViewCountText"]) ?? extractText(dict["viewCountText"])
+        let publishedText = extractText(dict["publishedTimeText"])
+
+        var isShort = isShortHint
+        var isLive = false
+        if let webURL = (((dict["navigationEndpoint"] as? [String: Any])?["commandMetadata"] as? [String: Any])?["webCommandMetadata"] as? [String: Any])?["url"] as? String,
+           webURL.contains("/shorts/") {
+            isShort = true
+        }
+        if let overlays = dict["thumbnailOverlays"] as? [[String: Any]] {
+            for overlay in overlays {
+                if let timeStatus = overlay["thumbnailOverlayTimeStatusRenderer"] as? [String: Any],
+                   let style = timeStatus["style"] as? String {
+                    if style == "SHORTS" { isShort = true }
+                    if style == "LIVE" { isLive = true }
+                }
+            }
+        }
+
+        return VideoSummary(
+            id: videoId,
+            title: title,
+            channelId: channelId,
+            channelName: channelName,
+            channelAvatarURL: avatar,
+            thumbnailURL: thumbnail,
+            durationSeconds: durationSeconds,
+            viewCountText: viewCountText,
+            publishedText: publishedText,
+            isShort: isShort,
+            isLive: isLive
+        )
+    }
+
+    private static func parseLockupViewModel(_ dict: [String: Any]) -> VideoSummary? {
+        guard let contentId = dict["contentId"] as? String, !contentId.isEmpty else { return nil }
+        let contentType = dict["contentType"] as? String ?? ""
+        if !contentType.isEmpty && contentType != "LOCKUP_CONTENT_TYPE_VIDEO" {
+            return nil
+        }
+
+        let metadataVM = (dict["metadata"] as? [String: Any])?["lockupMetadataViewModel"] as? [String: Any]
+        let title = ((metadataVM?["title"] as? [String: Any])?["content"] as? String) ?? "Untitled"
+
+        var channelName = "Unknown Channel"
+        var viewCountText: String?
+        var publishedText: String?
+        if let rows = ((metadataVM?["metadata"] as? [String: Any])?["contentMetadataViewModel"] as? [String: Any])?["metadataRows"] as? [[String: Any]] {
+            if let firstParts = rows.first?["metadataParts"] as? [[String: Any]],
+               let name = ((firstParts.first?["text"] as? [String: Any])?["content"] as? String) {
+                channelName = name
+            }
+            if rows.count > 1, let secondParts = rows[1]["metadataParts"] as? [[String: Any]] {
+                viewCountText = ((secondParts.first?["text"] as? [String: Any])?["content"] as? String)
+                if secondParts.count > 1 {
+                    publishedText = ((secondParts[1]["text"] as? [String: Any])?["content"] as? String)
+                }
+            }
+        }
+
+        let thumbSources = (((dict["contentImage"] as? [String: Any])?["thumbnailViewModel"] as? [String: Any])?["image"] as? [String: Any])?["sources"] as? [[String: Any]]
+        let thumbnail = thumbSources?.last.flatMap { $0["url"] as? String }.flatMap(normalizeURL)
+
+        let avatarSources = (((((metadataVM?["image"] as? [String: Any])?["decoratedAvatarViewModel"] as? [String: Any])?["avatar"] as? [String: Any])?["avatarViewModel"] as? [String: Any])?["image"] as? [String: Any])?["sources"] as? [[String: Any]]
+        let avatar = avatarSources?.last.flatMap { $0["url"] as? String }.flatMap(normalizeURL)
+
+        let channelId = (((((metadataVM?["image"] as? [String: Any])?["decoratedAvatarViewModel"] as? [String: Any])?["rendererContext"] as? [String: Any])?["commandContext"] as? [String: Any])?["onTap"] as? [String: Any])
+            .flatMap { ($0["innertubeCommand"] as? [String: Any])?["browseEndpoint"] as? [String: Any] }
+            .flatMap { $0["browseId"] as? String } ?? ""
+
+        var durationSeconds: Int?
+        var isLive = false
+        if let overlays = ((dict["contentImage"] as? [String: Any])?["thumbnailViewModel"] as? [String: Any])?["overlays"] as? [[String: Any]] {
+            for overlay in overlays {
+                if let badges = (overlay["thumbnailBottomOverlayViewModel"] as? [String: Any])?["badges"] as? [[String: Any]] {
+                    for badge in badges {
+                        if let text = (badge["thumbnailBadgeViewModel"] as? [String: Any])?["text"] as? String {
+                            if text.uppercased() == "LIVE" {
+                                isLive = true
+                            } else if let secs = TimeFormatter.parseDuration(text) {
+                                durationSeconds = secs
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return VideoSummary(
+            id: contentId,
+            title: title,
+            channelId: channelId,
+            channelName: channelName,
+            channelAvatarURL: avatar,
+            thumbnailURL: thumbnail,
+            durationSeconds: durationSeconds,
+            viewCountText: viewCountText,
+            publishedText: publishedText,
+            isShort: false,
+            isLive: isLive
+        )
+    }
+
+    private static func parseReelRenderer(_ dict: [String: Any]) -> VideoSummary? {
+        guard let videoId = dict["videoId"] as? String, !videoId.isEmpty else { return nil }
+        let title = extractText(dict["headline"]) ?? "Short"
+        let thumbnail = extractBestThumbnailURL(from: dict["thumbnail"] as? [String: Any])
+        let viewCountText = extractText(dict["viewCountText"])
+        return VideoSummary(
+            id: videoId,
+            title: title,
+            channelId: "",
+            channelName: "Shorts",
+            thumbnailURL: thumbnail,
+            viewCountText: viewCountText,
+            isShort: true
+        )
+    }
+
+    private static func parseShortsLockup(_ dict: [String: Any]) -> VideoSummary? {
+        guard let videoId = (((dict["onTap"] as? [String: Any])?["innertubeCommand"] as? [String: Any])?["reelWatchEndpoint"] as? [String: Any])?["videoId"] as? String,
+              !videoId.isEmpty else { return nil }
+        let title = (((dict["overlayMetadata"] as? [String: Any])?["primaryText"] as? [String: Any])?["content"] as? String) ?? "Short"
+        let views = (((dict["overlayMetadata"] as? [String: Any])?["secondaryText"] as? [String: Any])?["content"] as? String)
+        let sources = ((dict["thumbnail"] as? [String: Any])?["sources"] as? [[String: Any]])
+        let thumbnail = sources?.last.flatMap { $0["url"] as? String }.flatMap(normalizeURL)
+        return VideoSummary(
+            id: videoId,
+            title: title,
+            channelId: "",
+            channelName: "Shorts",
+            thumbnailURL: thumbnail,
+            viewCountText: views,
+            isShort: true
+        )
+    }
+
+    private static func parseChannelRenderer(_ dict: [String: Any]) -> ChannelSummary? {
+        guard let channelId = dict["channelId"] as? String, !channelId.isEmpty else { return nil }
+        let name = extractText(dict["title"]) ?? "Unknown Channel"
+        let avatar = extractBestThumbnailURL(from: dict["thumbnail"] as? [String: Any])
+        let subs = extractText(dict["videoCountText"]) ?? extractText(dict["subscriberCountText"])
+        let handle = extractText(dict["subscriberCountText"])
+        let snippet = extractText(dict["descriptionSnippet"])
+        return ChannelSummary(
+            id: channelId,
+            name: name,
+            handle: handle?.hasPrefix("@") == true ? handle : nil,
+            avatarURL: avatar,
+            subscriberCountText: subs,
+            descriptionSnippet: snippet
+        )
+    }
+
+    private static func extractMacroMarkersChapters(from panels: [[String: Any]]) -> [VideoChapter] {
+        var result: [VideoChapter] = []
+        func walk(_ node: Any) {
+            if let arr = node as? [Any] { arr.forEach(walk); return }
+            guard let dict = node as? [String: Any] else { return }
+            if let marker = dict["macroMarkersListItemRenderer"] as? [String: Any] {
+                let title = extractText(marker["title"]) ?? ""
+                let timeStr = extractText(marker["timeDescription"]) ?? ""
+                let thumb = extractBestThumbnailURL(from: marker["thumbnail"] as? [String: Any])
+                if !title.isEmpty, let secs = TimeFormatter.parseDuration(timeStr) {
+                    result.append(VideoChapter(title: title, startSeconds: Double(secs), thumbnailURL: thumb))
+                }
+                return
+            }
+            for (_, v) in dict { walk(v) }
+        }
+        walk(panels)
+        var seenStarts = Set<Int>()
+        return result
+            .sorted { $0.startSeconds < $1.startSeconds }
+            .filter { seenStarts.insert(Int($0.startSeconds)).inserted }
+    }
+
+    private static func extractLikeCount(from primaryInfo: [String: Any]) -> Int? {
+        var found: Int?
+        func walk(_ node: Any) {
+            if found != nil { return }
+            if let arr = node as? [Any] { arr.forEach(walk); return }
+            guard let dict = node as? [String: Any] else { return }
+            if let count = dict["likeCount"] as? Int {
+                found = count
+                return
+            }
+            for (_, v) in dict { walk(v) }
+        }
+        walk(primaryInfo)
+        return found
+    }
+
+    private static func extractContinuationToken(from dict: [String: Any]) -> String? {
+        if let item = dict["continuationItemRenderer"] as? [String: Any],
+           let token = ((item["continuationEndpoint"] as? [String: Any])?["continuationCommand"] as? [String: Any])?["token"] as? String {
+            return token
+        }
+        return nil
+    }
+
+    private static func extractText(_ node: Any?) -> String? {
+        guard let dict = node as? [String: Any] else { return node as? String }
+        if let simple = dict["simpleText"] as? String { return simple }
+        if let runs = dict["runs"] as? [[String: Any]] {
+            let joined = runs.compactMap { $0["text"] as? String }.joined()
+            return joined.isEmpty ? nil : joined
+        }
+        return nil
+    }
+
+    private static func extractBestThumbnailURL(from dict: [String: Any]?) -> URL? {
+        guard let thumbnails = dict?["thumbnails"] as? [[String: Any]],
+              let best = thumbnails.last,
+              let urlStr = best["url"] as? String else { return nil }
+        return normalizeURL(urlStr)
+    }
+
+    private static func normalizeURL(_ raw: String) -> URL? {
+        if raw.hasPrefix("//") {
+            return URL(string: "https:" + raw)
+        }
+        return URL(string: raw)
+    }
+
+    private static func deduplicateVideos(_ videos: [VideoSummary]) -> [VideoSummary] {
+        var seen = Set<String>()
+        return videos.filter { seen.insert($0.id).inserted }
+    }
+
+    private static func deduplicateSearchItems(_ items: [SearchItem]) -> [SearchItem] {
+        var seen = Set<String>()
+        return items.filter { seen.insert($0.id).inserted }
+    }
+}
