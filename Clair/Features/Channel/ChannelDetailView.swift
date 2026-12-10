@@ -39,11 +39,17 @@ public struct ChannelDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if let bannerURL {
-                    CachedAsyncImage(url: bannerURL, targetPixelSize: 1200) {
-                        Color.secondary.opacity(0.2)
-                    }
-                    .frame(height: 110)
-                    .clipped()
+                    // The banner (~6:1) is drawn in an overlay so its aspect-fill size can't
+                    // widen the page; the layout size is the full width x 110 pt.
+                    Color.secondary.opacity(0.2)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 110)
+                        .overlay {
+                            CachedAsyncImage(url: bannerURL, targetPixelSize: 1200) {
+                                Color.clear
+                            }
+                        }
+                        .clipped()
                 }
 
                 HStack(spacing: 14) {
