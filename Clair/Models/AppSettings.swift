@@ -63,6 +63,11 @@ public final class AppSettings {
         didSet { defaults.set(autoStartPiP, forKey: Keys.autoStartPiP) }
     }
 
+    /// In fullscreen, zoom the video to fill the screen (crops the edges) instead of showing bars.
+    public var fullscreenZoomToFill: Bool {
+        didSet { defaults.set(fullscreenZoomToFill, forKey: Keys.fullscreenZoomToFill) }
+    }
+
     public var backgroundAudioEnabled: Bool {
         didSet { defaults.set(backgroundAudioEnabled, forKey: Keys.backgroundAudioEnabled) }
     }
@@ -88,6 +93,7 @@ public final class AppSettings {
         static let preferredQuality = "clair.preferredQuality"
         static let defaultPlaybackSpeed = "clair.defaultPlaybackSpeed"
         static let autoStartPiP = "clair.autoStartPiP"
+        static let fullscreenZoomToFill = "clair.fullscreenZoomToFill"
         static let backgroundAudioEnabled = "clair.backgroundAudioEnabled"
         static let sponsorBlockEnabled = "clair.sponsorBlockEnabled"
         static let sponsorBlockActions = "clair.sponsorBlockActions"
@@ -102,6 +108,7 @@ public final class AppSettings {
         let speed = defaults.float(forKey: Keys.defaultPlaybackSpeed)
         self.defaultPlaybackSpeed = speed > 0 ? speed : 1.0
         self.autoStartPiP = defaults.object(forKey: Keys.autoStartPiP) as? Bool ?? true
+        self.fullscreenZoomToFill = defaults.object(forKey: Keys.fullscreenZoomToFill) as? Bool ?? true
         self.backgroundAudioEnabled = defaults.object(forKey: Keys.backgroundAudioEnabled) as? Bool ?? true
         self.sponsorBlockEnabled = defaults.object(forKey: Keys.sponsorBlockEnabled) as? Bool ?? true
         self.returnYouTubeDislikeEnabled = defaults.object(forKey: Keys.returnYouTubeDislikeEnabled) as? Bool ?? true

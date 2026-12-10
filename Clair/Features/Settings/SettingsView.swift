@@ -39,6 +39,7 @@ public struct SettingsView: View {
 
                     Toggle("Auto-Start Picture-in-Picture", isOn: $bindableSettings.autoStartPiP)
                     Toggle("Background Audio Playback", isOn: $bindableSettings.backgroundAudioEnabled)
+                    Toggle("Fill Screen in Fullscreen", isOn: $bindableSettings.fullscreenZoomToFill)
                 }
 
                 Section("Content & Interface") {
