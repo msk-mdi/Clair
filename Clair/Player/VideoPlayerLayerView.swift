@@ -8,19 +8,38 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
     @Binding public var isPiPActive: Bool
     @Binding public var pipToggleToken: Int
     public var onDoubleTapSeek: (Double) -> Void
+    public var onSingleTap: () -> Void
+    /// Zoom the video to fill its view (aspect fill, crops edges) instead of fitting it.
+    public var fillsView: Bool
+    /// Called once per pinch: true when pinching out (zoom in), false when pinching in.
+    public var onPinchZoom: (Bool) -> Void
+    public var onVerticalPan: (VerticalPanEvent) -> Void
+
+    public enum VerticalPanEvent {
+        case changed(translation: CGFloat)
+        case ended(translation: CGFloat, velocity: CGFloat)
+    }
 
     public init(
         player: AVPlayer,
         autoStartPiP: Bool,
         isPiPActive: Binding<Bool>,
         pipToggleToken: Binding<Int>,
-        onDoubleTapSeek: @escaping (Double) -> Void = { _ in }
+        onDoubleTapSeek: @escaping (Double) -> Void = { _ in },
+        onSingleTap: @escaping () -> Void = {},
+        fillsView: Bool = false,
+        onPinchZoom: @escaping (Bool) -> Void = { _ in },
+        onVerticalPan: @escaping (VerticalPanEvent) -> Void = { _ in }
     ) {
         self.player = player
         self.autoStartPiP = autoStartPiP
         self._isPiPActive = isPiPActive
         self._pipToggleToken = pipToggleToken
         self.onDoubleTapSeek = onDoubleTapSeek
+        self.onSingleTap = onSingleTap
+        self.fillsView = fillsView
+        self.onPinchZoom = onPinchZoom
+        self.onVerticalPan = onVerticalPan
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -30,8 +49,9 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
     public func makeUIView(context: Context) -> PlayerContainerUIView {
         let view = PlayerContainerUIView()
         view.backgroundColor = .black
+        view.clipsToBounds = true
         view.playerLayer.player = player
-        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer.videoGravity = fillsView ? .resizeAspectFill : .resizeAspect
         context.coordinator.setupPiP(for: view.playerLayer)
         context.coordinator.attachGestures(to: view)
         context.coordinator.observeAppLifecycle()
@@ -43,6 +63,13 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
             uiView.playerLayer.player = player
         }
         context.coordinator.parent = self
+        let gravity: AVLayerVideoGravity = fillsView ? .resizeAspectFill : .resizeAspect
+        if uiView.playerLayer.videoGravity != gravity {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.25)
+            uiView.playerLayer.videoGravity = gravity
+            CATransaction.commit()
+        }
         context.coordinator.pipController?.canStartPictureInPictureAutomaticallyFromInline = autoStartPiP
         if context.coordinator.lastPiPToggleToken != pipToggleToken {
             context.coordinator.lastPiPToggleToken = pipToggleToken
@@ -55,7 +82,7 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
         public var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
     }
 
-    public final class Coordinator: NSObject, AVPictureInPictureControllerDelegate {
+    public final class Coordinator: NSObject, AVPictureInPictureControllerDelegate, UIGestureRecognizerDelegate {
         var parent: VideoPlayerLayerView
         var pipController: AVPictureInPictureController?
         var lastPiPToggleToken: Int
@@ -95,8 +122,42 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
             doubleTap.numberOfTapsRequired = 2
             view.addGestureRecognizer(doubleTap)
 
+            let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
+            singleTap.require(toFail: doubleTap)
+            view.addGestureRecognizer(singleTap)
+
             let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
             view.addGestureRecognizer(pinch)
+
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+            pan.maximumNumberOfTouches = 1
+            pan.delegate = self
+            view.addGestureRecognizer(pan)
+        }
+
+        /// Only start the pan for mostly-vertical swipes.
+        public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
+            let v = pan.velocity(in: pan.view)
+            return abs(v.y) > abs(v.x)
+        }
+
+        @objc private func handleSingleTap(_ gesture: UITapGestureRecognizer) {
+            parent.onSingleTap()
+        }
+
+        @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+            let ty = gesture.translation(in: gesture.view?.window).y
+            switch gesture.state {
+            case .changed:
+                parent.onVerticalPan(.changed(translation: ty))
+            case .ended:
+                parent.onVerticalPan(.ended(translation: ty, velocity: gesture.velocity(in: gesture.view?.window).y))
+            case .cancelled, .failed:
+                parent.onVerticalPan(.ended(translation: 0, velocity: 0))
+            default:
+                break
+            }
         }
 
         func observeAppLifecycle() {
@@ -135,8 +196,12 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
         }
 
         @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
-            guard let view = containerView, gesture.state == .changed else { return }
-            view.playerLayer.videoGravity = gesture.scale > 1.05 ? .resizeAspectFill : .resizeAspect
+            guard gesture.state == .ended else { return }
+            if gesture.scale > 1.05 {
+                parent.onPinchZoom(true)
+            } else if gesture.scale < 0.95 {
+                parent.onPinchZoom(false)
+            }
         }
 
         // MARK: - AVPictureInPictureControllerDelegate

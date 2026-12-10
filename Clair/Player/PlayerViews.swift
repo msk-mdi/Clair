@@ -101,9 +101,10 @@ public struct PlayerOverlayView: View {
     public var body: some View {
         ZStack {
             if showControls {
+                // Taps fall through to the video view, which toggles the controls.
                 Color.black.opacity(0.45)
-                    .ignoresSafeArea()
-                    .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { showControls = false } }
+                    .ignoresSafeArea(edges: engine.isFullscreen ? .all : [])
+                    .allowsHitTesting(false)
 
                 VStack {
                     // Top bar
@@ -235,7 +236,7 @@ public struct PlayerOverlayView: View {
                                 .foregroundStyle(.black)
                         }
                         .padding(.trailing, 12)
-                        .padding(.bottom, showControls ? 54 : 14)
+                        .padding(.bottom, showControls ? 68 : 14)
                     } else if let toast = engine.activeSkipToast {
                         HStack(spacing: 10) {
                             Text("Skipped \(toast.category.displayName)")
@@ -250,7 +251,7 @@ public struct PlayerOverlayView: View {
                         .padding(.vertical, 8)
                         .background(.ultraThinMaterial, in: Capsule())
                         .padding(.trailing, 12)
-                        .padding(.bottom, showControls ? 54 : 14)
+                        .padding(.bottom, showControls ? 68 : 14)
                     }
                 }
             }
@@ -262,6 +263,7 @@ public struct PlayerOverlayView: View {
 
 private struct PlayerTimelineBar: View {
     @Environment(PlayerEngine.self) private var engine
+    @Environment(AppSettings.self) private var settings
     @Binding var showChaptersSheet: Bool
 
     var body: some View {
@@ -287,6 +289,19 @@ private struct PlayerTimelineBar: View {
                 }
 
                 Spacer()
+
+                if engine.isFullscreen {
+                    Button {
+                        settings.fullscreenZoomToFill.toggle()
+                    } label: {
+                        Image(systemName: settings.fullscreenZoomToFill
+                              ? "rectangle.arrowtriangle.2.inward"
+                              : "rectangle.arrowtriangle.2.outward")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.trailing, 14)
+                }
 
                 Button {
                     withAnimation { engine.isFullscreen.toggle() }
@@ -326,14 +341,40 @@ public struct VideoDetailView: View {
     @State private var showChaptersSheet = false
     @State private var showDescriptionExpanded = false
     @State private var showPlaylistPicker = false
+    /// Vertical offset while the user drags the player down to minimize it.
+    @State private var dragOffset: CGFloat = 0
 
     public init() {}
 
+    private var isFullscreen: Bool { engine.isFullscreen }
+
     public var body: some View {
+        GeometryReader { geo in
         VStack(spacing: 0) {
             // Video player container
             ZStack {
                 Color.black
+                    .ignoresSafeArea(edges: isFullscreen ? .all : [])
+
+                // Always keep the player view mounted: it owns the tap / double-tap / pinch / swipe
+                // gestures and the PiP controller, even in audio-only mode.
+                VideoPlayerLayerView(
+                    player: engine.player,
+                    autoStartPiP: settings.autoStartPiP,
+                    isPiPActive: Bindable(engine).isPiPActive,
+                    pipToggleToken: $pipToggleToken,
+                    onDoubleTapSeek: { delta in engine.skip(by: delta) },
+                    onSingleTap: {
+                        withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
+                    },
+                    fillsView: isFullscreen && settings.fullscreenZoomToFill,
+                    onPinchZoom: { zoomIn in
+                        if isFullscreen { settings.fullscreenZoomToFill = zoomIn }
+                    },
+                    onVerticalPan: handleVerticalPan
+                )
+                .ignoresSafeArea(edges: isFullscreen ? .all : [])
+
                 if engine.activeQuality == .audioOnly, let thumb = engine.currentVideo?.thumbnailURL {
                     CachedAsyncImage(url: thumb, targetPixelSize: 800) {
                         Color.black
@@ -344,21 +385,8 @@ public struct VideoDetailView: View {
                             .font(.headline)
                             .foregroundStyle(.white)
                     )
-                } else {
-                    VideoPlayerLayerView(
-                        player: engine.player,
-                        autoStartPiP: settings.autoStartPiP,
-                        isPiPActive: Bindable(engine).isPiPActive,
-                        pipToggleToken: $pipToggleToken,
-                        onDoubleTapSeek: { delta in engine.skip(by: delta) }
-                    )
+                    .allowsHitTesting(false)
                 }
-
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
-                    }
 
                 PlayerOverlayView(
                     showControls: $showControls,
@@ -367,11 +395,12 @@ public struct VideoDetailView: View {
                     onDismiss: { engine.isPlayerExpanded = false }
                 )
             }
-            .frame(maxWidth: .infinity)
-            .aspectRatio(engine.isFullscreen ? nil : 16 / 9, contentMode: .fit)
-            .clipped()
+            .frame(
+                width: geo.size.width,
+                height: isFullscreen ? geo.size.height : geo.size.width * 9 / 16
+            )
 
-            if !engine.isFullscreen {
+            if !isFullscreen {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         if let error = engine.errorMessage {
@@ -408,7 +437,15 @@ public struct VideoDetailView: View {
                 }
             }
         }
-        .background(Color(.systemBackground))
+        }
+        .background {
+            (isFullscreen ? Color.black : Color(.systemBackground))
+                .ignoresSafeArea()
+        }
+        .statusBarHidden(isFullscreen)
+        .persistentSystemOverlays(isFullscreen ? .hidden : .automatic)
+        .offset(y: dragOffset)
+        .onChange(of: isFullscreen) { _, _ in dragOffset = 0 }
         .sheet(isPresented: $showChaptersSheet) {
             if let chapters = engine.currentVideo?.chapters {
                 NavigationStack {
@@ -447,6 +484,32 @@ public struct VideoDetailView: View {
         .sheet(isPresented: $showPlaylistPicker) {
             if let video = engine.currentVideo {
                 PlaylistPickerSheet(video: video.summary)
+            }
+        }
+    }
+
+    /// Portrait: swipe down minimizes to the mini player, swipe up enters fullscreen.
+    /// Fullscreen: swipe down exits fullscreen.
+    private func handleVerticalPan(_ event: VideoPlayerLayerView.VerticalPanEvent) {
+        switch event {
+        case .changed(let translation):
+            if !isFullscreen {
+                dragOffset = max(0, translation)
+            }
+        case .ended(let translation, let velocity):
+            if isFullscreen {
+                if translation > 80 || velocity > 800 {
+                    engine.isFullscreen = false
+                }
+                return
+            }
+            if translation > 140 || (velocity > 900 && translation > 20) {
+                engine.isPlayerExpanded = false
+            } else {
+                if translation < -60 || velocity < -900 {
+                    engine.isFullscreen = true
+                }
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { dragOffset = 0 }
             }
         }
     }
