@@ -115,6 +115,8 @@ struct CommentsSheet: View {
     @State private var sort: CommentSort = .top
     @State private var isLoading = false
     @State private var errorMessage: String?
+    /// Reply threads pushed on top of the comment list.
+    @State private var path: [VideoComment] = []
 
     init(firstPageToken: String, initialPage: CommentsPage?, countText: String?) {
         self.firstPageToken = firstPageToken
@@ -125,7 +127,7 @@ struct CommentsSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 if sortTokens.count > 1 {
                     Picker("Sort", selection: $sort) {
@@ -136,7 +138,7 @@ struct CommentsSheet: View {
                 }
 
                 ForEach(comments) { comment in
-                    CommentThreadRow(comment: comment)
+                    CommentThreadRow(comment: comment) { path.append(comment) }
                         .onAppear {
                             if comment.id == comments.last?.id { Task { await loadMore() } }
                         }
@@ -173,15 +175,18 @@ struct CommentsSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .environment(\.openURL, OpenURLAction { url in
-                // Timestamps in comments seek the player; everything else opens normally.
-                if url.scheme == CommentText.seekScheme, let seconds = Double(url.host() ?? "") {
-                    engine.seek(to: seconds)
-                    return .handled
-                }
-                return .systemAction
-            })
+            .navigationDestination(for: VideoComment.self) { parent in
+                CommentRepliesView(parent: parent, onDone: { dismiss() })
+            }
         }
+        .environment(\.openURL, OpenURLAction { url in
+            // Timestamps in comments seek the player; everything else opens normally.
+            if url.scheme == CommentText.seekScheme, let seconds = Double(url.host() ?? "") {
+                engine.seek(to: seconds)
+                return .handled
+            }
+            return .systemAction
+        })
         .presentationDetents([.medium, .large])
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         .task {
@@ -229,65 +234,134 @@ struct CommentsSheet: View {
 
 // MARK: - Rows
 
+/// A top-level comment with a "N replies" button that opens its thread.
 private struct CommentThreadRow: View {
     let comment: VideoComment
-
-    @Environment(PlayerEngine.self) private var engine
-    @State private var replies: [VideoComment] = []
-    @State private var repliesToken: String?
-    @State private var showReplies = false
-    @State private var isLoadingReplies = false
+    let onOpenReplies: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             CommentRow(comment: comment, avatarSize: 32)
 
             if let replyCount = comment.replyCountText, comment.repliesContinuation != nil {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { showReplies.toggle() }
-                    if showReplies && replies.isEmpty {
-                        Task { await loadReplies(token: comment.repliesContinuation) }
+                Button(action: onOpenReplies) {
+                    HStack(spacing: 4) {
+                        Text("\(replyCount) \(replyCount == "1" ? "reply" : "replies")")
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.bold))
                     }
-                } label: {
-                    Label(
-                        showReplies ? "Hide replies" : "\(replyCount) \(replyCount == "1" ? "reply" : "replies")",
-                        systemImage: showReplies ? "chevron.up" : "chevron.down"
-                    )
                     .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    .foregroundStyle(Color.accentColor)
                 }
                 .buttonStyle(.borderless)
-                .padding(.leading, 42)
-            }
-
-            if showReplies {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(replies) { reply in
-                        CommentRow(comment: reply, avatarSize: 24)
-                    }
-                    if isLoadingReplies {
-                        ProgressView()
-                    } else if let repliesToken {
-                        Button("Show more replies") {
-                            Task { await loadReplies(token: repliesToken) }
-                        }
-                        .font(.caption.weight(.semibold))
-                        .buttonStyle(.borderless)
-                    }
-                }
                 .padding(.leading, 42)
             }
         }
         .padding(.vertical, 4)
     }
+}
 
-    private func loadReplies(token: String?) async {
-        guard let token, !isLoadingReplies else { return }
-        isLoadingReplies = true
-        defer { isLoadingReplies = false }
-        guard let page = try? await engine.innerTube.fetchComments(continuation: token) else { return }
-        let known = Set(replies.map(\.id))
-        replies += page.comments.filter { !known.contains($0.id) }
-        repliesToken = page.continuationToken
+/// One reply thread: the parent comment on top, then its replies, loading more as you scroll.
+private struct CommentRepliesView: View {
+    let parent: VideoComment
+    let onDone: () -> Void
+
+    @Environment(PlayerEngine.self) private var engine
+    @State private var replies: [VideoComment] = []
+    @State private var nextToken: String?
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+    @State private var didLoadFirstPage = false
+
+    var body: some View {
+        List {
+            Section {
+                CommentRow(comment: parent, avatarSize: 32)
+                    .padding(.vertical, 4)
+                    .listRowBackground(Color(.secondarySystemBackground))
+            }
+
+            Section {
+                ForEach(replies) { reply in
+                    CommentRow(comment: reply, avatarSize: 26)
+                        .padding(.vertical, 2)
+                        .padding(.leading, 16)
+                        .onAppear {
+                            if reply.id == replies.last?.id { Task { await loadMore() } }
+                        }
+                }
+
+                if isLoading {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .listRowSeparator(.hidden)
+                } else if let errorMessage {
+                    VStack(spacing: 8) {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Retry") {
+                            Task { didLoadFirstPage ? await loadMore() : await loadFirstPage() }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .listRowSeparator(.hidden)
+                } else if didLoadFirstPage && replies.isEmpty {
+                    Text("No replies.")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .listRowSeparator(.hidden)
+                }
+            } header: {
+                if let count = parent.replyCountText {
+                    Text("\(count) \(count == "1" ? "reply" : "replies")")
+                }
+            }
+        }
+        .listStyle(.plain)
+        .navigationTitle("Replies")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Done", action: onDone)
+            }
+        }
+        .task {
+            if !didLoadFirstPage { await loadFirstPage() }
+        }
+    }
+
+    private func loadFirstPage() async {
+        guard let token = parent.repliesContinuation else {
+            didLoadFirstPage = true
+            return
+        }
+        await load(token: token)
+    }
+
+    private func loadMore() async {
+        guard let token = nextToken else { return }
+        await load(token: token)
+    }
+
+    private func load(token: String) async {
+        guard !isLoading else { return }
+        errorMessage = nil
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let page = try await engine.innerTube.fetchComments(continuation: token)
+            let known = Set(replies.map(\.id))
+            replies += page.comments.filter { !known.contains($0.id) }
+            nextToken = page.continuationToken
+            didLoadFirstPage = true
+        } catch {
+            if !Task.isCancelled { errorMessage = error.localizedDescription }
+        }
     }
 }
 
