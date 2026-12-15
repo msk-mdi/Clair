@@ -14,6 +14,8 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
     /// Called once per pinch: true when pinching out (zoom in), false when pinching in.
     public var onPinchZoom: (Bool) -> Void
     public var onVerticalPan: (VerticalPanEvent) -> Void
+    /// Rounded corners set on the UIKit layer: a SwiftUI clip/mask over AVPlayerLayer renders black.
+    public var cornerRadius: CGFloat
 
     public enum VerticalPanEvent {
         case changed(translation: CGFloat)
@@ -29,7 +31,8 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
         onSingleTap: @escaping () -> Void = {},
         fillsView: Bool = false,
         onPinchZoom: @escaping (Bool) -> Void = { _ in },
-        onVerticalPan: @escaping (VerticalPanEvent) -> Void = { _ in }
+        onVerticalPan: @escaping (VerticalPanEvent) -> Void = { _ in },
+        cornerRadius: CGFloat = 0
     ) {
         self.player = player
         self.autoStartPiP = autoStartPiP
@@ -40,6 +43,7 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
         self.fillsView = fillsView
         self.onPinchZoom = onPinchZoom
         self.onVerticalPan = onVerticalPan
+        self.cornerRadius = cornerRadius
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -63,6 +67,10 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
             uiView.playerLayer.player = player
         }
         context.coordinator.parent = self
+        if uiView.layer.cornerRadius != cornerRadius {
+            uiView.layer.cornerRadius = cornerRadius
+            uiView.layer.cornerCurve = .continuous
+        }
         let gravity: AVLayerVideoGravity = fillsView ? .resizeAspectFill : .resizeAspect
         if uiView.playerLayer.videoGravity != gravity {
             CATransaction.begin()

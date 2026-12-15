@@ -113,6 +113,10 @@ public struct SettingsView: View {
                 } footer: {
                     Text("Clair — Watch without the noise. Everything stays on your device.")
                 }
+
+                Section("About") {
+                    LabeledContent("Version", value: appVersion)
+                }
             }
             .navigationTitle("Settings")
             .fileImporter(
@@ -131,6 +135,14 @@ public struct SettingsView: View {
                 Text(statusAlert ?? "")
             }
         }
+    }
+
+    /// e.g. "1.1.1 (4)", from the bundle's marketing version and build number.
+    private var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        guard let build = info?["CFBundleVersion"] as? String else { return version }
+        return "\(version) (\(build))"
     }
 
     private func handleImport(_ result: Result<[URL], Error>) {

@@ -77,22 +77,17 @@ struct MainTabView: View {
                     .tabItem { Label("Settings", systemImage: "gearshape") }
                     .tag(3)
             }
-
-            if engine.currentVideo != nil && !engine.isPlayerExpanded {
-                MiniPlayerBar()
-                    .padding(.bottom, 52)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
         }
         .overlay {
             // In-hierarchy overlay (instead of fullScreenCover) so the player can be dragged down
-            // interactively to reveal the app underneath and collapse into the mini player.
-            if engine.isPlayerExpanded {
+            // interactively. It stays mounted while a video is loaded: minimized, it shrinks into a
+            // floating mini video in the bottom-right corner (VideoDetailView animates this itself).
+            if engine.currentVideo != nil {
                 VideoDetailView()
-                    .transition(.move(edge: .bottom))
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
             }
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.9), value: engine.isPlayerExpanded)
+        .animation(.easeOut(duration: 0.2), value: engine.currentVideo == nil)
         .onChange(of: engine.isPlayerExpanded) { _, expanded in
             if !expanded { engine.isFullscreen = false }
         }

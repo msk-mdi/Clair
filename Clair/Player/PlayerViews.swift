@@ -95,6 +95,12 @@ public struct PlayerOverlayView: View {
     @Binding public var pipToggleToken: Int
     @Binding public var showChaptersSheet: Bool
     public let onDismiss: () -> Void
+    /// Skips by the given number of seconds.
+    var onSkip: (Double) -> Void = { _ in }
+
+    /// Bumped on each tap so the skip icons spin.
+    @State var backSkipTaps = 0
+    @State var forwardSkipTaps = 0
 
     private let speeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
 
@@ -185,10 +191,15 @@ public struct PlayerOverlayView: View {
 
                     // Center transport controls
                     HStack(spacing: 42) {
-                        Button { engine.skip(by: -10) } label: {
+                        Button {
+                            backSkipTaps += 1
+                            onSkip(-10)
+                        } label: {
                             Image(systemName: "gobackward.10")
                                 .font(.system(size: 28, weight: .semibold))
                                 .foregroundStyle(.white)
+                                .rotationEffect(.degrees(Double(backSkipTaps) * -360))
+                                .animation(.spring(response: 0.45, dampingFraction: 0.7), value: backSkipTaps)
                         }
 
                         if engine.isLoading {
@@ -203,10 +214,15 @@ public struct PlayerOverlayView: View {
                             }
                         }
 
-                        Button { engine.skip(by: 10) } label: {
+                        Button {
+                            forwardSkipTaps += 1
+                            onSkip(10)
+                        } label: {
                             Image(systemName: "goforward.10")
                                 .font(.system(size: 28, weight: .semibold))
                                 .foregroundStyle(.white)
+                                .rotationEffect(.degrees(Double(forwardSkipTaps) * 360))
+                                .animation(.spring(response: 0.45, dampingFraction: 0.7), value: forwardSkipTaps)
                         }
                     }
 
@@ -341,8 +357,20 @@ public struct VideoDetailView: View {
     @State private var showChaptersSheet = false
     @State private var showDescriptionExpanded = false
     @State private var showPlaylistPicker = false
-    /// Vertical offset while the user drags the player down to minimize it.
-    @State private var dragOffset: CGFloat = 0
+    /// 0 = full player, 1 = mini video floating in the bottom-right corner. Follows the finger while
+    /// dragging, and is animated to 0 or 1 on release.
+    @State private var collapse: CGFloat = 0
+    /// Slide-in offset for the first appearance (the player comes up from the bottom of the screen).
+    @State private var appearOffset: CGFloat = UIScreen.main.bounds.height
+    /// Upward drag in portrait (negative, rubber-banded): hints at entering fullscreen.
+    @State private var upDrag: CGFloat = 0
+    /// Downward drag in fullscreen: hints at leaving fullscreen.
+    @State private var fullscreenDrag: CGFloat = 0
+    /// Downward drag on the mini video: swiping it away closes the player.
+    @State private var miniDismissDrag: CGFloat = 0
+    @State private var containerSize: CGSize = UIScreen.main.bounds.size
+    @State private var seekFeedback: SeekFeedback?
+    @State private var seekFeedbackDismiss: Task<Void, Never>?
 
     public init() {}
 
@@ -353,7 +381,8 @@ public struct VideoDetailView: View {
         VStack(spacing: 0) {
             // Video player container
             ZStack {
-                Color.black
+                RoundedRectangle(cornerRadius: videoCornerRadius(geo.size), style: .continuous)
+                    .fill(.black)
                     .ignoresSafeArea(edges: isFullscreen ? .all : [])
 
                 // Always keep the player view mounted: it owns the tap / double-tap / pinch / swipe
@@ -363,15 +392,23 @@ public struct VideoDetailView: View {
                     autoStartPiP: settings.autoStartPiP,
                     isPiPActive: Bindable(engine).isPiPActive,
                     pipToggleToken: $pipToggleToken,
-                    onDoubleTapSeek: { delta in engine.skip(by: delta) },
+                    onDoubleTapSeek: { delta in
+                        guard engine.isPlayerExpanded else { return }
+                        doubleTapSeek(by: delta)
+                    },
                     onSingleTap: {
-                        withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
+                        if engine.isPlayerExpanded {
+                            withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
+                        } else {
+                            settle(expanded: true)
+                        }
                     },
                     fillsView: isFullscreen && settings.fullscreenZoomToFill,
                     onPinchZoom: { zoomIn in
                         if isFullscreen { settings.fullscreenZoomToFill = zoomIn }
                     },
-                    onVerticalPan: handleVerticalPan
+                    onVerticalPan: handleVerticalPan,
+                    cornerRadius: videoCornerRadius(geo.size)
                 )
                 .ignoresSafeArea(edges: isFullscreen ? .all : [])
 
@@ -392,13 +429,40 @@ public struct VideoDetailView: View {
                     showControls: $showControls,
                     pipToggleToken: $pipToggleToken,
                     showChaptersSheet: $showChaptersSheet,
-                    onDismiss: { engine.isPlayerExpanded = false }
+                    onDismiss: { settle(expanded: false) },
+                    onSkip: { engine.skip(by: $0) }
                 )
+                .opacity(Double(max(0, 1 - collapse * 4)))
+                .allowsHitTesting(collapse == 0)
+
+                if let seekFeedback {
+                    SeekFeedbackOverlay(feedback: seekFeedback)
+                        .ignoresSafeArea(edges: isFullscreen ? .all : [])
+                        .transition(.opacity)
+                }
+
+                // Mini player controls. Drawn at full-player size: the whole container is scaled down.
+                miniControls
+                    .clipShape(RoundedRectangle(cornerRadius: videoCornerRadius(geo.size), style: .continuous))
+                    .opacity(Double(max(0, collapse * 4 - 3)))
+                    .allowsHitTesting(collapse == 1)
             }
             .frame(
                 width: geo.size.width,
                 height: isFullscreen ? geo.size.height : geo.size.width * 9 / 16
             )
+            .scaleEffect(
+                isFullscreen ? 1 - min(0.12, fullscreenDrag / 1500) : 1 + min(0.06, -upDrag / 1000),
+                anchor: isFullscreen ? .center : .top
+            )
+            .scaleEffect(isFullscreen ? 1 : 1 - (1 - miniScale(geo.size)) * collapse, anchor: .topLeading)
+            .shadow(color: .black.opacity(0.35 * Double(collapse)), radius: 10, y: 4)
+            .offset(
+                x: isFullscreen ? 0 : collapse * miniOrigin(geo.size).x,
+                y: isFullscreen ? fullscreenDrag * 0.5 : collapse * miniOrigin(geo.size).y + miniDismissDrag
+            )
+            .opacity(Double(1 - min(1, miniDismissDrag / 160)))
+            .zIndex(1)
 
             if !isFullscreen {
                 ScrollView {
@@ -435,17 +499,39 @@ public struct VideoDetailView: View {
                     }
                     .padding()
                 }
+                // The page slides down and fades while the video shrinks into the corner.
+                .opacity(Double(max(0, 1 - collapse * 2.2)) * (1 - Double(min(0.4, -upDrag / 150))))
+                .offset(y: collapse * geo.size.height * 0.35)
+                .allowsHitTesting(collapse == 0)
             }
-        }
         }
         .background {
             (isFullscreen ? Color.black : Color(.systemBackground))
+                .opacity(Double(1 - collapse))
                 .ignoresSafeArea()
+                .allowsHitTesting(collapse < 1)
+        }
+        .onAppear { containerSize = geo.size }
+        .onChange(of: geo.size) { _, size in containerSize = size }
         }
         .statusBarHidden(isFullscreen)
         .persistentSystemOverlays(isFullscreen ? .hidden : .automatic)
-        .offset(y: dragOffset)
-        .onChange(of: isFullscreen) { _, _ in dragOffset = 0 }
+        .offset(y: appearOffset)
+        .onAppear {
+            if engine.isPlayerExpanded {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) { appearOffset = 0 }
+            } else {
+                collapse = 1
+                appearOffset = 0
+            }
+        }
+        .onChange(of: engine.isPlayerExpanded) { _, expanded in settle(expanded: expanded) }
+        .onChange(of: isFullscreen) { _, _ in
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                upDrag = 0
+                fullscreenDrag = 0
+            }
+        }
         .sheet(isPresented: $showChaptersSheet) {
             if let chapters = engine.currentVideo?.chapters {
                 NavigationStack {
@@ -488,29 +574,157 @@ public struct VideoDetailView: View {
         }
     }
 
-    /// Portrait: swipe down minimizes to the mini player, swipe up enters fullscreen.
-    /// Fullscreen: swipe down exits fullscreen.
+    // MARK: Mini player
+
+    /// Mini video width relative to the full player width.
+    private func miniScale(_ size: CGSize) -> CGFloat {
+        guard size.width > 0 else { return 0.45 }
+        return min(size.width * 0.46, 240) / size.width
+    }
+
+    /// Top-left corner of the mini video: bottom-right of the screen, just above the tab bar.
+    private func miniOrigin(_ size: CGSize) -> CGPoint {
+        let miniWidth = size.width * miniScale(size)
+        let miniHeight = miniWidth * 9 / 16
+        return CGPoint(x: size.width - miniWidth - 12, y: size.height - miniHeight - 66)
+    }
+
+    /// Corner radius in the unscaled container, so the mini video shows ~12 pt corners once scaled down.
+    private func videoCornerRadius(_ size: CGSize) -> CGFloat {
+        isFullscreen ? 0 : collapse * 12 / miniScale(size)
+    }
+
+    /// Distance the video travels between the full player and the mini player.
+    private var collapseTravel: CGFloat { max(1, miniOrigin(containerSize).y) }
+
+    /// Play/pause and close, shown on the mini video.
+    private var miniControls: some View {
+        ZStack {
+            LinearGradient(colors: [.black.opacity(0.45), .clear, .black.opacity(0.3)], startPoint: .top, endPoint: .bottom)
+                .allowsHitTesting(false)
+
+            Button { engine.togglePlayPause() } label: {
+                Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 52, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(30)
+                    .contentShape(Rectangle())
+            }
+
+            VStack {
+                HStack {
+                    Spacer()
+                    Button { closeMiniPlayer() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 34, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(22)
+                            .contentShape(Rectangle())
+                    }
+                }
+                Spacer()
+            }
+        }
+    }
+
+    /// Animates to the full player (false: to the mini player) and keeps the engine in step.
+    private func settle(expanded: Bool) {
+        if engine.isPlayerExpanded != expanded { engine.isPlayerExpanded = expanded }
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.86)) {
+            collapse = expanded ? 0 : 1
+            upDrag = 0
+            miniDismissDrag = 0
+        }
+    }
+
+    private func closeMiniPlayer() {
+        withAnimation(.easeOut(duration: 0.2)) {
+            miniDismissDrag = 160
+        } completion: {
+            engine.stopAndClear()
+        }
+    }
+
+    /// Full player: swipe down shrinks the video into the corner, swipe up enters fullscreen.
+    /// Mini player: swipe up expands it, swipe down closes it. Fullscreen: swipe down exits.
     private func handleVerticalPan(_ event: VideoPlayerLayerView.VerticalPanEvent) {
         switch event {
         case .changed(let translation):
-            if !isFullscreen {
-                dragOffset = max(0, translation)
+            if isFullscreen {
+                fullscreenDrag = max(0, translation)
+            } else if engine.isPlayerExpanded {
+                if translation >= 0 {
+                    collapse = min(1, translation / collapseTravel)
+                    upDrag = 0
+                } else {
+                    collapse = 0
+                    // Rubber band: the pull resists more the further it goes.
+                    upDrag = -pow(-translation, 0.8)
+                }
+            } else {
+                if translation <= 0 {
+                    collapse = max(0, 1 + translation / collapseTravel)
+                    miniDismissDrag = 0
+                } else {
+                    collapse = 1
+                    miniDismissDrag = translation
+                }
             }
         case .ended(let translation, let velocity):
             if isFullscreen {
                 if translation > 80 || velocity > 800 {
                     engine.isFullscreen = false
+                } else {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { fullscreenDrag = 0 }
                 }
                 return
             }
-            if translation > 140 || (velocity > 900 && translation > 20) {
-                engine.isPlayerExpanded = false
-            } else {
-                if translation < -60 || velocity < -900 {
+            if engine.isPlayerExpanded {
+                if collapse > 0.25 || (velocity > 800 && translation > 20) {
+                    settle(expanded: false)
+                } else if translation < -60 || velocity < -900 {
+                    settle(expanded: true)
                     engine.isFullscreen = true
+                } else {
+                    settle(expanded: true)
                 }
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { dragOffset = 0 }
+            } else {
+                if miniDismissDrag > 50 || (velocity > 800 && translation > 10) {
+                    closeMiniPlayer()
+                } else if collapse < 0.75 || (velocity < -800 && translation < -10) {
+                    settle(expanded: true)
+                } else {
+                    settle(expanded: false)
+                }
             }
+        }
+    }
+
+    // MARK: Seek feedback
+
+    /// Double tap: seeks and shows the ripple (controls hide, as on YouTube); repeated double taps on
+    /// the same side add up.
+    private func doubleTapSeek(by delta: Double) {
+        engine.skip(by: delta)
+        let forward = delta > 0
+        if showControls {
+            withAnimation(.easeOut(duration: 0.15)) { showControls = false }
+        }
+        if var current = seekFeedback, current.isForward == forward {
+            current.seconds += Int(abs(delta))
+            current.tapCount += 1
+            seekFeedback = current
+        } else {
+            withAnimation(.easeOut(duration: 0.12)) {
+                seekFeedback = SeekFeedback(isForward: forward, seconds: Int(abs(delta)))
+            }
+        }
+        seekFeedbackDismiss?.cancel()
+        seekFeedbackDismiss = Task { @MainActor in
+            // Visible for 1 s in all: 0.8 s, then a 0.2 s fade.
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) { seekFeedback = nil }
         }
     }
 
@@ -866,61 +1080,78 @@ public struct PlaylistPickerSheet: View {
     }
 }
 
-// MARK: - Persistent Mini-Player Bar
+// MARK: - Seek Feedback (double tap / ±10 s)
 
-public struct MiniPlayerBar: View {
-    @Environment(PlayerEngine.self) private var engine
+struct SeekFeedback: Equatable {
+    var isForward: Bool
+    var seconds: Int
+    var tapCount = 1
+}
 
-    public init() {}
+/// A ripple on the tapped half of the video, with chevrons that light up in sequence and the
+/// total skipped so far.
+struct SeekFeedbackOverlay: View {
+    let feedback: SeekFeedback
 
-    public var body: some View {
-        if let video = engine.currentVideo, !engine.isPlayerExpanded {
-            HStack(spacing: 10) {
-                CachedAsyncImage(url: video.thumbnailURL ?? video.summary.bestThumbnailURL, targetPixelSize: 192) {
-                    Color.secondary.opacity(0.2)
+    var body: some View {
+        GeometryReader { geo in
+            let side = geo.size.width / 2
+            ZStack {
+                // Half-ellipse bulging in from the tapped edge.
+                Ellipse()
+                    .fill(.white.opacity(0.14))
+                    .frame(width: side * 1.5, height: geo.size.height * 1.6)
+                    .offset(x: feedback.isForward ? side * 0.45 : -side * 0.45)
+                    .frame(width: side, height: geo.size.height)
+                    .clipped()
+
+                // A pulse on every tap.
+                Circle()
+                    .fill(.white.opacity(0.25))
+                    .frame(width: geo.size.height * 0.7, height: geo.size.height * 0.7)
+                    .keyframeAnimator(initialValue: RipplePhase(), trigger: feedback.tapCount) { view, phase in
+                        view.scaleEffect(phase.scale).opacity(phase.opacity)
+                    } keyframes: { _ in
+                        KeyframeTrack(\.scale) {
+                            LinearKeyframe(0.3, duration: 0)
+                            CubicKeyframe(1.3, duration: 0.45)
+                        }
+                        KeyframeTrack(\.opacity) {
+                            LinearKeyframe(0.9, duration: 0)
+                            CubicKeyframe(0, duration: 0.45)
+                        }
+                    }
+
+                VStack(spacing: 6) {
+                    PhaseAnimator([0, 1, 2, 3], trigger: feedback.tapCount) { phase in
+                        HStack(spacing: 0) {
+                            ForEach(0..<3, id: \.self) { i in
+                                let lit = feedback.isForward ? i : 2 - i
+                                Image(systemName: feedback.isForward ? "arrowtriangle.right.fill" : "arrowtriangle.left.fill")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .opacity(phase == lit + 1 ? 1 : 0.35)
+                            }
+                        }
+                    } animation: { _ in .easeInOut(duration: 0.12) }
+
+                    Text("\(feedback.seconds) seconds")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .contentTransition(.numericText(value: Double(feedback.seconds)))
+                        .animation(.snappy, value: feedback.seconds)
                 }
-                .frame(width: 64, height: 36)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(video.title)
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                    Text(video.channelName)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer()
-
-                Button {
-                    engine.togglePlayPause()
-                } label: {
-                    Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.title3)
-                        .padding(6)
-                }
-
-                Button {
-                    engine.stopAndClear()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(6)
-                }
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.4), radius: 3)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-            .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
-            .padding(.horizontal, 10)
-            .padding(.bottom, 6)
-            .onTapGesture {
-                engine.isPlayerExpanded = true
-            }
+            .frame(width: side, height: geo.size.height)
+            .clipped()
+            .frame(maxWidth: .infinity, alignment: feedback.isForward ? .trailing : .leading)
         }
+        .allowsHitTesting(false)
+    }
+
+    private struct RipplePhase {
+        var scale: CGFloat = 0.3
+        var opacity: Double = 0
     }
 }
 
