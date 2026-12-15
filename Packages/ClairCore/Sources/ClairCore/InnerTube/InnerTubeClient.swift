@@ -271,6 +271,29 @@ public actor InnerTubeClient {
         return BrowsePage(videos: videos, continuationToken: fallbackSearch.continuationToken)
     }
 
+    /// Loads one Discover category. `.home` keeps the home-feed fallbacks; the others browse YouTube's
+    /// destination channels (Music, Gaming, News…), whose home tabs are curated shelves of popular videos.
+    public func fetchDiscoverCategory(_ category: DiscoverCategory, continuation: String? = nil) async throws -> BrowsePage {
+        guard let browseId = category.browseId else {
+            return try await fetchDiscoverFeed(continuation: continuation)
+        }
+        return try await fetchBrowse(browseId: browseId, continuation: continuation)
+    }
+
+    /// Loads a page of comments or replies. Pass `VideoDetails.commentsContinuation` for the first page,
+    /// then a page's `continuationToken`, a `sortTokens` value, or a comment's `repliesContinuation`.
+    public func fetchComments(continuation: String) async throws -> CommentsPage {
+        let profile = InnerTubeClientProfile.web
+        let body: [String: Any] = [
+            "context": profile.contextDictionary(visitorData: visitorData),
+            "continuation": continuation
+        ]
+        let data = try await post(endpoint: "next", body: body, profile: profile)
+        let root = try InnerTubeParsers.parseJSONRoot(from: data)
+        captureVisitorData(from: root)
+        return try InnerTubeParsers.parseComments(root: root)
+    }
+
     public func fetchChannelVideos(channelId: String, continuation: String? = nil) async throws -> BrowsePage {
         // EgZ2aWRlb3PyBgQKAjoA selects the channel's Videos tab
         if let page = try? await fetchBrowse(browseId: channelId, params: "EgZ2aWRlb3PyBgQKAjoA", continuation: continuation),

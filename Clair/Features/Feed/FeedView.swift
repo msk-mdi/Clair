@@ -18,7 +18,8 @@ public struct FeedView: View {
 
     @State private var mode: FeedMode = .subscriptions
     @State private var subscriptionVideos: [VideoSummary] = []
-    @State private var discoverVideos: [VideoSummary] = []
+    @State private var discoverCategory: DiscoverCategory = .home
+    @State private var discoverVideos: [DiscoverCategory: [VideoSummary]] = [:]
     @State private var isLoading = false
     @State private var errorMessage: String?
 
@@ -27,7 +28,7 @@ public struct FeedView: View {
     }
 
     private var displayedVideos: [VideoSummary] {
-        let raw = mode == .subscriptions ? subscriptionVideos : discoverVideos
+        let raw = mode == .subscriptions ? subscriptionVideos : (discoverVideos[discoverCategory] ?? [])
         return settings.hideShorts ? raw.filter { !$0.isShort } : raw
     }
 
@@ -42,6 +43,10 @@ public struct FeedView: View {
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
                 .padding(.vertical, 8)
+
+                if mode == .discover {
+                    categoryChips
+                }
 
                 Group {
                     if isLoading && displayedVideos.isEmpty {
@@ -85,6 +90,8 @@ public struct FeedView: View {
                             .padding(.top, 8)
                             .padding(.bottom, 80)
                         }
+                        // New identity per feed/category, so switching starts at the top.
+                        .id(mode == .discover ? discoverCategory.rawValue : mode.rawValue)
                         .refreshable {
                             await refresh(force: true)
                         }
@@ -103,7 +110,7 @@ public struct FeedView: View {
                     .disabled(isLoading)
                 }
             }
-            .task(id: mode) {
+            .task(id: "\(mode.rawValue)-\(discoverCategory.rawValue)") {
                 if displayedVideos.isEmpty {
                     await refresh()
                 }
@@ -114,6 +121,33 @@ public struct FeedView: View {
                 }
             }
         }
+    }
+
+    private var categoryChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(DiscoverCategory.allCases) { category in
+                    let selected = category == discoverCategory
+                    Button {
+                        discoverCategory = category
+                    } label: {
+                        Label(category.title, systemImage: category.systemImage)
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .foregroundStyle(selected ? Color(.systemBackground) : .primary)
+                            .background(
+                                selected ? Color.primary : Color(.secondarySystemBackground),
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal)
+        }
+        .padding(.bottom, 6)
     }
 
     private func refresh(force: Bool = false) async {
@@ -137,13 +171,18 @@ public struct FeedView: View {
     }
 
     private func loadDiscover() async {
+        let category = discoverCategory
         isLoading = true
-        defer { isLoading = false }
+        // A cancelled load for a category the user already left must not clear the newer load's spinner.
+        defer { if category == discoverCategory { isLoading = false } }
         do {
-            let page = try await engine.innerTube.fetchDiscoverFeed()
-            discoverVideos = page.videos
+            let page = try await engine.innerTube.fetchDiscoverCategory(category)
+            discoverVideos[category] = page.videos
+        } catch is CancellationError {
+            // Switched category mid-load.
         } catch {
-            errorMessage = error.localizedDescription
+            if (error as? URLError)?.code == .cancelled { return }
+            if category == discoverCategory { errorMessage = error.localizedDescription }
         }
     }
 }

@@ -29,6 +29,8 @@ public final class PlayerEngine {
     public var currentChapter: VideoChapter?
     public var isPlaying: Bool = false
     public var isLoading: Bool = false
+    /// True while `/next` (related videos, chapters, comments token) is still on its way for `currentVideo`.
+    public var isLoadingNext: Bool = false
     public var isPlayingOffline: Bool = false
     public var errorMessage: String?
     public var currentTime: Double = 0
@@ -146,6 +148,7 @@ public final class PlayerEngine {
         player.replaceCurrentItem(with: nil)
         resetTransientState()
         isLoading = true
+        isLoadingNext = false
         errorMessage = nil
 
         // Check offline download first
@@ -169,6 +172,7 @@ public final class PlayerEngine {
             )
         }
 
+        isLoadingNext = true
         loadTask = Task { [weak self] in
             guard let self else { return }
             let sbEnabled = self.settings?.sponsorBlockEnabled ?? false
@@ -214,6 +218,7 @@ public final class PlayerEngine {
                     self.currentVideo = existing.merging(next: nextMeta)
                     self.updateCurrentChapter(at: self.currentTime)
                 }
+                self.isLoadingNext = false
                 self.sponsorSegments = segments
                 self.dislikeInfo = dislikes
                 self.artworkImage = art
@@ -221,6 +226,7 @@ public final class PlayerEngine {
             } catch {
                 guard !Task.isCancelled else { return }
                 self.isLoading = false
+                self.isLoadingNext = false
                 self.errorMessage = error.localizedDescription
             }
         }

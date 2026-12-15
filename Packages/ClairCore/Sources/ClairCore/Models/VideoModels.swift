@@ -220,6 +220,9 @@ public struct VideoDetails: Sendable, Codable, Identifiable, Hashable {
     public let isLive: Bool
     public let chapters: [VideoChapter]
     public let relatedVideos: [VideoSummary]
+    /// `/next` continuation token for the first page of comments; nil when comments are off or not loaded yet.
+    public let commentsContinuation: String?
+    public let commentCountText: String?
 
     public init(
         id: String,
@@ -236,7 +239,9 @@ public struct VideoDetails: Sendable, Codable, Identifiable, Hashable {
         description: String = "",
         isLive: Bool = false,
         chapters: [VideoChapter] = [],
-        relatedVideos: [VideoSummary] = []
+        relatedVideos: [VideoSummary] = [],
+        commentsContinuation: String? = nil,
+        commentCountText: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -253,6 +258,8 @@ public struct VideoDetails: Sendable, Codable, Identifiable, Hashable {
         self.isLive = isLive
         self.chapters = chapters
         self.relatedVideos = relatedVideos
+        self.commentsContinuation = commentsContinuation
+        self.commentCountText = commentCountText
     }
 
     public func merging(next: NextMetadata) -> VideoDetails {
@@ -271,7 +278,9 @@ public struct VideoDetails: Sendable, Codable, Identifiable, Hashable {
             description: description,
             isLive: isLive,
             chapters: next.chapters.isEmpty ? chapters : next.chapters,
-            relatedVideos: next.relatedVideos.isEmpty ? relatedVideos : next.relatedVideos
+            relatedVideos: next.relatedVideos.isEmpty ? relatedVideos : next.relatedVideos,
+            commentsContinuation: next.commentsContinuation ?? commentsContinuation,
+            commentCountText: next.commentCountText ?? commentCountText
         )
     }
 
@@ -300,6 +309,8 @@ public struct NextMetadata: Sendable, Codable, Hashable {
     public let publishedText: String?
     public let chapters: [VideoChapter]
     public let relatedVideos: [VideoSummary]
+    public let commentsContinuation: String?
+    public let commentCountText: String?
 
     public init(
         channelId: String? = nil,
@@ -308,7 +319,9 @@ public struct NextMetadata: Sendable, Codable, Hashable {
         viewCountText: String? = nil,
         publishedText: String? = nil,
         chapters: [VideoChapter] = [],
-        relatedVideos: [VideoSummary] = []
+        relatedVideos: [VideoSummary] = [],
+        commentsContinuation: String? = nil,
+        commentCountText: String? = nil
     ) {
         self.channelId = channelId
         self.channelAvatarURL = channelAvatarURL
@@ -317,6 +330,8 @@ public struct NextMetadata: Sendable, Codable, Hashable {
         self.publishedText = publishedText
         self.chapters = chapters
         self.relatedVideos = relatedVideos
+        self.commentsContinuation = commentsContinuation
+        self.commentCountText = commentCountText
     }
 }
 
@@ -399,6 +414,140 @@ public struct BrowsePage: Sendable, Hashable {
         self.channelHeader = channelHeader
         self.bannerURL = bannerURL
         self.continuationToken = continuationToken
+    }
+}
+
+// MARK: - Comments
+
+public struct VideoComment: Sendable, Hashable, Identifiable {
+    public let id: String
+    public let authorName: String
+    public let authorChannelId: String?
+    public let authorAvatarURL: URL?
+    public let text: String
+    public let publishedText: String?
+    public let likeCountText: String?
+    public let replyCountText: String?
+    /// Continuation token that loads this thread's replies (top-level comments only).
+    public let repliesContinuation: String?
+    public let isPinned: Bool
+    /// The author is the video's uploader.
+    public let isCreator: Bool
+    public let isVerified: Bool
+    public let isHearted: Bool
+
+    public init(
+        id: String,
+        authorName: String,
+        authorChannelId: String? = nil,
+        authorAvatarURL: URL? = nil,
+        text: String,
+        publishedText: String? = nil,
+        likeCountText: String? = nil,
+        replyCountText: String? = nil,
+        repliesContinuation: String? = nil,
+        isPinned: Bool = false,
+        isCreator: Bool = false,
+        isVerified: Bool = false,
+        isHearted: Bool = false
+    ) {
+        self.id = id
+        self.authorName = authorName
+        self.authorChannelId = authorChannelId
+        self.authorAvatarURL = authorAvatarURL
+        self.text = text
+        self.publishedText = publishedText
+        self.likeCountText = likeCountText
+        self.replyCountText = replyCountText
+        self.repliesContinuation = repliesContinuation
+        self.isPinned = isPinned
+        self.isCreator = isCreator
+        self.isVerified = isVerified
+        self.isHearted = isHearted
+    }
+}
+
+public enum CommentSort: String, Sendable, CaseIterable, Identifiable {
+    case top = "Top"
+    case newest = "Newest"
+    public var id: String { rawValue }
+}
+
+public struct CommentsPage: Sendable, Hashable {
+    public let comments: [VideoComment]
+    public let continuationToken: String?
+    /// Only present on the first page, from the comments header.
+    public let totalCountText: String?
+    /// Continuation tokens that reload the list in another order. Only present on the first page.
+    public let sortTokens: [CommentSort: String]
+
+    public init(
+        comments: [VideoComment],
+        continuationToken: String? = nil,
+        totalCountText: String? = nil,
+        sortTokens: [CommentSort: String] = [:]
+    ) {
+        self.comments = comments
+        self.continuationToken = continuationToken
+        self.totalCountText = totalCountText
+        self.sortTokens = sortTokens
+    }
+}
+
+// MARK: - Discover categories
+
+/// A Discover category, backed by one of YouTube's public destination channels
+/// (the old `FE…` category feeds such as `FEtrending` / `FEgaming` now return HTTP 400).
+public enum DiscoverCategory: String, Sendable, CaseIterable, Identifiable, Codable {
+    case home
+    case music
+    case gaming
+    case news
+    case sports
+    case live
+    case learning
+    case fashion
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .home: return "For You"
+        case .music: return "Music"
+        case .gaming: return "Gaming"
+        case .news: return "News"
+        case .sports: return "Sports"
+        case .live: return "Live"
+        case .learning: return "Learning"
+        case .fashion: return "Fashion & Beauty"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .home: return "sparkles"
+        case .music: return "music.note"
+        case .gaming: return "gamecontroller"
+        case .news: return "newspaper"
+        case .sports: return "sportscourt"
+        case .live: return "dot.radiowaves.left.and.right"
+        case .learning: return "lightbulb"
+        case .fashion: return "hanger"
+        }
+    }
+
+    /// `/browse` id; nil for the home feed, which goes through `fetchDiscoverFeed`'s fallbacks.
+    public var browseId: String? {
+        switch self {
+        case .home: return nil
+        case .music: return "UC-9-kyTW8ZkZNDHQJ6FgpwQ"
+        case .gaming: return "UCOpNcN46UbXVtpKMrmU4Abg"
+        case .news: return "UCYfdidRxbB8Qhf0Nx7ioOYw"
+        case .sports: return "UCEgdi0XIXXZ-qJOFPf4JSKw"
+        case .live: return "UC4R8DWoMoI7CAwX8_LjQHig"
+        case .learning: return "UCtFRv9O2AHqOZjjynzrv-xg"
+        case .fashion: return "UCrpQ4p1Ql_hG8rKXIKM1MOQ"
+        }
     }
 }
 

@@ -18,6 +18,7 @@
 		61A9A1515B7F2D4615882BF3 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86161A107CD19CE81730BB66 /* SearchView.swift */; };
 		8D7737BA4F2D91A298C2BEDA /* ChannelDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F9C1F557683DC3FD238ECD0 /* ChannelDetailView.swift */; };
 		974FD406AC0DCC724DC73E66 /* OrientationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A8B30E9FBE7DC668D686146 /* OrientationManager.swift */; };
+		A285AFCD201823E393D60D91 /* CommentsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 416A47C687F657C35E36AD4D /* CommentsView.swift */; };
 		A747A3BB367E91CFD59FFAAA /* DownloadManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D84ED04FCD5DA50EEDE0567 /* DownloadManager.swift */; };
 		B6BE43DCDF735A9F539796F1 /* ClairApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81444A479C0F42E7EB44A74F /* ClairApp.swift */; };
 		BFBAC30F41C0DAB290873A73 /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0ECD042CC8F859451A3C6652 /* AppSettings.swift */; };
@@ -31,6 +32,7 @@
 		1A1B47295DBFC91AA5932AC1 /* PlayerEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerEngine.swift; sourceTree = "<group>"; };
 		2BA34C43CF47721612785F9D /* ImageCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageCache.swift; sourceTree = "<group>"; };
 		2F9C1F557683DC3FD238ECD0 /* ChannelDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelDetailView.swift; sourceTree = "<group>"; };
+		416A47C687F657C35E36AD4D /* CommentsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommentsView.swift; sourceTree = "<group>"; };
 		43BAEADB78F32565A3138C8A /* FeedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedView.swift; sourceTree = "<group>"; };
 		4466DD634FE1E1D4DE9B476F /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
 		4F41196DBE5DB79408E52B80 /* ClairCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ClairCore; path = Packages/ClairCore; sourceTree = SOURCE_ROOT; };
@@ -165,6 +167,7 @@
 		C4F2BC92B17B74A4434C6E9A /* Player */ = {
 			isa = PBXGroup;
 			children = (
+				416A47C687F657C35E36AD4D /* CommentsView.swift */,
 				1A1B47295DBFC91AA5932AC1 /* PlayerEngine.swift */,
 				D654B623E59FE29FAAC712D8 /* PlayerViews.swift */,
 				E6FF9EF4CE66CAC83E7F5F22 /* VideoPlayerLayerView.swift */,
@@ -272,6 +275,7 @@
 				BFBAC30F41C0DAB290873A73 /* AppSettings.swift in Sources */,
 				8D7737BA4F2D91A298C2BEDA /* ChannelDetailView.swift in Sources */,
 				B6BE43DCDF735A9F539796F1 /* ClairApp.swift in Sources */,
+				A285AFCD201823E393D60D91 /* CommentsView.swift in Sources */,
 				A747A3BB367E91CFD59FFAAA /* DownloadManager.swift in Sources */,
 				1AECB45CA404D670A66E2B76 /* FeedView.swift in Sources */,
 				596445AC5FA4F2133E8C2424 /* ImageCache.swift in Sources */,

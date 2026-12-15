@@ -484,17 +484,7 @@ public struct VideoDetailView: View {
                         }
 
                         if let video = engine.currentVideo {
-                            videoHeaderSection(video)
-                            actionBar(video)
-                            descriptionCard(video)
-
-                            if !video.chapters.isEmpty {
-                                chaptersPreview(video.chapters)
-                            }
-
-                            if !video.relatedVideos.isEmpty {
-                                relatedVideosSection(video.relatedVideos)
-                            }
+                            videoPageSections(video)
                         }
                     }
                     .padding()
@@ -725,6 +715,25 @@ public struct VideoDetailView: View {
             try? await Task.sleep(for: .milliseconds(800))
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.2)) { seekFeedback = nil }
+        }
+    }
+
+    @ViewBuilder
+    private func videoPageSections(_ video: VideoDetails) -> some View {
+        videoHeaderSection(video)
+        actionBar(video)
+        descriptionCard(video)
+
+        if !video.chapters.isEmpty {
+            chaptersPreview(video.chapters)
+        }
+
+        if !video.isLive {
+            CommentsTeaser(video: video)
+        }
+
+        if !video.relatedVideos.isEmpty {
+            relatedVideosSection(video.relatedVideos)
         }
     }
 

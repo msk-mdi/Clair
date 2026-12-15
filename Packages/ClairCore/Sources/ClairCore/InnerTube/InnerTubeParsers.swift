@@ -188,6 +188,8 @@ public enum InnerTubeParsers {
         var publishedText: String?
         var chapters: [VideoChapter] = []
         var relatedVideos: [VideoSummary] = []
+        var commentsContinuation: String?
+        var commentCountText: String?
 
         // Traverse primary & secondary results
         let twoColumn = ((root["contents"] as? [String: Any])?["twoColumnWatchNextResults"] as? [String: Any])
@@ -199,6 +201,11 @@ public enum InnerTubeParsers {
                         viewCountText = extractText(vc["shortViewCount"]) ?? extractText(vc["viewCount"])
                     }
                     publishedText = extractText(primaryInfo["dateText"]) ?? extractText(primaryInfo["relativeDateText"])
+                }
+                if let section = block["itemSectionRenderer"] as? [String: Any],
+                   section["sectionIdentifier"] as? String == "comment-item-section",
+                   let contents = section["contents"] as? [[String: Any]] {
+                    commentsContinuation = contents.lazy.compactMap { extractContinuationToken(from: $0) }.first
                 }
                 if let secondaryInfo = block["videoSecondaryInfoRenderer"] as? [String: Any],
                    let owner = (secondaryInfo["owner"] as? [String: Any])?["videoOwnerRenderer"] as? [String: Any] {
@@ -225,6 +232,12 @@ public enum InnerTubeParsers {
         // Chapters from engagementPanels -> macroMarkersListRenderer
         if let panels = root["engagementPanels"] as? [[String: Any]] {
             chapters = extractMacroMarkersChapters(from: panels)
+            for panel in panels {
+                guard let renderer = panel["engagementPanelSectionListRenderer"] as? [String: Any],
+                      renderer["panelIdentifier"] as? String == "engagement-panel-comments-section",
+                      let header = (renderer["header"] as? [String: Any])?["engagementPanelTitleHeaderRenderer"] as? [String: Any] else { continue }
+                commentCountText = extractText(header["contextualInfo"])
+            }
         }
 
         return NextMetadata(
@@ -234,7 +247,147 @@ public enum InnerTubeParsers {
             viewCountText: viewCountText,
             publishedText: publishedText,
             chapters: chapters,
-            relatedVideos: relatedVideos
+            relatedVideos: relatedVideos,
+            commentsContinuation: commentsContinuation,
+            commentCountText: commentCountText
+        )
+    }
+
+    // MARK: - Comments (/next continuation)
+
+    public static func parseComments(data: Data) throws -> CommentsPage {
+        try parseComments(root: try parseJSONRoot(from: data))
+    }
+
+    /// Parses a comments page or a replies page. Modern responses carry each comment's content in
+    /// `frameworkUpdates` entity mutations, referenced by key from `commentViewModel`; older ones inline a
+    /// `commentRenderer`. Both are handled.
+    internal static func parseComments(root: [String: Any]) throws -> CommentsPage {
+        var entities: [String: [String: Any]] = [:]
+        var toolbarStates: [String: [String: Any]] = [:]
+        let mutations = ((root["frameworkUpdates"] as? [String: Any])?["entityBatchUpdate"] as? [String: Any])?["mutations"] as? [[String: Any]] ?? []
+        for mutation in mutations {
+            guard let key = mutation["entityKey"] as? String,
+                  let payload = mutation["payload"] as? [String: Any] else { continue }
+            if let comment = payload["commentEntityPayload"] as? [String: Any] {
+                entities[key] = comment
+                if let innerKey = comment["key"] as? String { entities[innerKey] = comment }
+            } else if let toolbar = payload["engagementToolbarStateEntityPayload"] as? [String: Any] {
+                toolbarStates[key] = toolbar
+                if let innerKey = toolbar["key"] as? String { toolbarStates[innerKey] = toolbar }
+            }
+        }
+
+        var items: [[String: Any]] = []
+        let endpoints = (root["onResponseReceivedEndpoints"] as? [[String: Any]] ?? [])
+            + (root["onResponseReceivedActions"] as? [[String: Any]] ?? [])
+        for endpoint in endpoints {
+            for key in ["reloadContinuationItemsCommand", "appendContinuationItemsAction"] {
+                if let list = (endpoint[key] as? [String: Any])?["continuationItems"] as? [[String: Any]] {
+                    items.append(contentsOf: list)
+                }
+            }
+        }
+
+        var comments: [VideoComment] = []
+        var continuation: String?
+        var totalCountText: String?
+        var sortTokens: [CommentSort: String] = [:]
+
+        for item in items {
+            if let header = item["commentsHeaderRenderer"] as? [String: Any] {
+                totalCountText = extractText(header["commentsCount"]) ?? extractText(header["countText"])
+                let subMenu = ((header["sortMenu"] as? [String: Any])?["sortFilterSubMenuRenderer"] as? [String: Any])?["subMenuItems"] as? [[String: Any]] ?? []
+                for (index, entry) in subMenu.enumerated() {
+                    guard let token = ((entry["serviceEndpoint"] as? [String: Any])?["continuationCommand"] as? [String: Any])?["token"] as? String else { continue }
+                    // Titles are localized; YouTube always lists Top first, then Newest.
+                    let sort: CommentSort? = index == 0 ? .top : (index == 1 ? .newest : nil)
+                    if let sort { sortTokens[sort] = token }
+                }
+            } else if let thread = item["commentThreadRenderer"] as? [String: Any] {
+                let repliesToken = ((thread["replies"] as? [String: Any])?["commentRepliesRenderer"] as? [String: Any])
+                    .flatMap { $0["contents"] as? [[String: Any]] }?
+                    .lazy.compactMap { extractContinuationToken(from: $0) }.first
+                if let viewModel = (thread["commentViewModel"] as? [String: Any])?["commentViewModel"] as? [String: Any],
+                   let comment = parseCommentViewModel(viewModel, entities: entities, toolbarStates: toolbarStates, repliesToken: repliesToken) {
+                    comments.append(comment)
+                } else if let legacy = (thread["comment"] as? [String: Any])?["commentRenderer"] as? [String: Any],
+                          let comment = parseLegacyComment(legacy, repliesToken: repliesToken) {
+                    comments.append(comment)
+                }
+            } else if let viewModel = item["commentViewModel"] as? [String: Any],
+                      let comment = parseCommentViewModel(viewModel, entities: entities, toolbarStates: toolbarStates, repliesToken: nil) {
+                comments.append(comment)
+            } else if let legacy = item["commentRenderer"] as? [String: Any],
+                      let comment = parseLegacyComment(legacy, repliesToken: nil) {
+                comments.append(comment)
+            } else if let token = extractContinuationToken(from: item) {
+                continuation = token
+            }
+        }
+
+        var seen = Set<String>()
+        return CommentsPage(
+            comments: comments.filter { seen.insert($0.id).inserted },
+            continuationToken: continuation,
+            totalCountText: totalCountText,
+            sortTokens: sortTokens
+        )
+    }
+
+    private static func parseCommentViewModel(
+        _ viewModel: [String: Any],
+        entities: [String: [String: Any]],
+        toolbarStates: [String: [String: Any]],
+        repliesToken: String?
+    ) -> VideoComment? {
+        guard let key = viewModel["commentKey"] as? String, let entity = entities[key] else { return nil }
+        let properties = entity["properties"] as? [String: Any] ?? [:]
+        let author = entity["author"] as? [String: Any] ?? [:]
+        let toolbar = entity["toolbar"] as? [String: Any] ?? [:]
+        guard let id = properties["commentId"] as? String ?? viewModel["commentId"] as? String else { return nil }
+
+        let text = (properties["content"] as? [String: Any])?["content"] as? String ?? ""
+        let likes = (toolbar["likeCountNotliked"] as? String).flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+        let replies = (toolbar["replyCount"] as? String).flatMap { $0.isEmpty || $0 == "0" ? nil : $0 }
+        let stateKey = viewModel["toolbarStateKey"] as? String ?? properties["toolbarStateKey"] as? String
+        let heartState = stateKey.flatMap { toolbarStates[$0]?["heartState"] as? String }
+        let channelId = author["channelId"] as? String
+
+        return VideoComment(
+            id: id,
+            authorName: author["displayName"] as? String ?? "Unknown",
+            authorChannelId: channelId?.isEmpty == false ? channelId : nil,
+            authorAvatarURL: (author["avatarThumbnailUrl"] as? String).flatMap(normalizeURL),
+            text: text,
+            publishedText: properties["publishedTime"] as? String,
+            likeCountText: likes,
+            replyCountText: replies,
+            repliesContinuation: repliesToken,
+            isPinned: viewModel["pinnedText"] != nil,
+            isCreator: author["isCreator"] as? Bool ?? false,
+            isVerified: (author["isVerified"] as? Bool ?? false) || (author["isArtist"] as? Bool ?? false),
+            isHearted: heartState == "TOOLBAR_HEART_STATE_HEARTED"
+        )
+    }
+
+    private static func parseLegacyComment(_ dict: [String: Any], repliesToken: String?) -> VideoComment? {
+        guard let id = dict["commentId"] as? String else { return nil }
+        let channelId = ((dict["authorEndpoint"] as? [String: Any])?["browseEndpoint"] as? [String: Any])?["browseId"] as? String
+        let replyCount = dict["replyCount"] as? Int
+        return VideoComment(
+            id: id,
+            authorName: extractText(dict["authorText"]) ?? "Unknown",
+            authorChannelId: channelId,
+            authorAvatarURL: extractBestThumbnailURL(from: dict["authorThumbnail"] as? [String: Any]),
+            text: extractText(dict["contentText"]) ?? "",
+            publishedText: extractText(dict["publishedTimeText"]),
+            likeCountText: extractText(dict["voteCount"]),
+            replyCountText: replyCount.flatMap { $0 > 0 ? NumberFormatterHelper.compact($0) : nil },
+            repliesContinuation: repliesToken,
+            isPinned: dict["pinnedCommentBadge"] != nil,
+            isCreator: dict["authorIsChannelOwner"] as? Bool ?? false,
+            isHearted: dict["creatorHeart"] != nil
         )
     }
 
@@ -404,7 +557,9 @@ public enum InnerTubeParsers {
         guard let dict = node as? [String: Any] else { return }
         if containsAdRenderer(dict) { return }
 
-        if let videoDict = dict["videoRenderer"] as? [String: Any] ?? dict["gridVideoRenderer"] as? [String: Any],
+        if let videoDict = dict["videoRenderer"] as? [String: Any]
+            ?? dict["gridVideoRenderer"] as? [String: Any]
+            ?? dict["videoCardRenderer"] as? [String: Any],
            let video = parseVideoRenderer(videoDict) {
             videos.append(video)
             return
@@ -440,14 +595,21 @@ public enum InnerTubeParsers {
         let ownerRuns = ((dict["ownerText"] as? [String: Any])?["runs"] as? [[String: Any]])
             ?? ((dict["longBylineText"] as? [String: Any])?["runs"] as? [[String: Any]])
             ?? ((dict["shortBylineText"] as? [String: Any])?["runs"] as? [[String: Any]])
+            ?? ((dict["bylineText"] as? [String: Any])?["runs"] as? [[String: Any]])
         let channelName = ownerRuns?.first?["text"] as? String ?? "Unknown Channel"
         let channelId = (((ownerRuns?.first?["navigationEndpoint"] as? [String: Any])?["browseEndpoint"] as? [String: Any])?["browseId"] as? String) ?? ""
         let avatar = extractBestThumbnailURL(from: (((dict["channelThumbnailSupportedRenderers"] as? [String: Any])?["channelThumbnailWithLinkRenderer"] as? [String: Any])?["thumbnail"] as? [String: Any]))
         let thumbnail = extractBestThumbnailURL(from: dict["thumbnail"] as? [String: Any])
         let lengthText = extractText(dict["lengthText"])
         let durationSeconds = lengthText.flatMap(TimeFormatter.parseDuration)
-        let viewCountText = extractText(dict["shortViewCountText"]) ?? extractText(dict["viewCountText"])
-        let publishedText = extractText(dict["publishedTimeText"])
+        var viewCountText = extractText(dict["shortViewCountText"]) ?? extractText(dict["viewCountText"])
+        var publishedText = extractText(dict["publishedTimeText"])
+        // videoCardRenderer (destination channels such as Gaming) packs both into "90M views · 1 month ago".
+        if viewCountText == nil, publishedText == nil, let metadata = extractText(dict["metadataText"]) {
+            let parts = metadata.components(separatedBy: " · ").map { $0.trimmingCharacters(in: .whitespaces) }
+            viewCountText = parts.first.flatMap { $0.isEmpty ? nil : $0 }
+            publishedText = parts.count > 1 ? parts[1] : nil
+        }
 
         var isShort = false
         var isLive = false
@@ -624,8 +786,12 @@ public enum InnerTubeParsers {
     }
 
     private static func extractContinuationToken(from dict: [String: Any]) -> String? {
-        if let item = dict["continuationItemRenderer"] as? [String: Any],
-           let token = ((item["continuationEndpoint"] as? [String: Any])?["continuationCommand"] as? [String: Any])?["token"] as? String {
+        guard let item = dict["continuationItemRenderer"] as? [String: Any] else { return nil }
+        if let token = ((item["continuationEndpoint"] as? [String: Any])?["continuationCommand"] as? [String: Any])?["token"] as? String {
+            return token
+        }
+        // Reply threads page with a "Show more replies" button instead of an endpoint.
+        if let token = ((((item["button"] as? [String: Any])?["buttonRenderer"] as? [String: Any])?["command"] as? [String: Any])?["continuationCommand"] as? [String: Any])?["token"] as? String {
             return token
         }
         return nil
