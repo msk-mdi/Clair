@@ -15,8 +15,8 @@ targets:
       path: Clair/Info.plist
       properties:
         CFBundleDisplayName: Clair
-        CFBundleShortVersionString: "1.2.0"
-        CFBundleVersion: "5"
+        CFBundleShortVersionString: "1.2.1"
+        CFBundleVersion: "6"
         UIBackgroundModes: ["audio"]
         ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
