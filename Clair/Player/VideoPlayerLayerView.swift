@@ -14,6 +14,8 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
     /// Called once per pinch: true when pinching out (zoom in), false when pinching in.
     public var onPinchZoom: (Bool) -> Void
     public var onVerticalPan: (VerticalPanEvent) -> Void
+    /// Mostly-horizontal swipes (x translation); the recognizer only starts when this is set.
+    public var onHorizontalPan: ((VerticalPanEvent) -> Void)?
     /// Rounded corners set on the UIKit layer: a SwiftUI clip/mask over AVPlayerLayer renders black.
     public var cornerRadius: CGFloat
 
@@ -32,6 +34,7 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
         fillsView: Bool = false,
         onPinchZoom: @escaping (Bool) -> Void = { _ in },
         onVerticalPan: @escaping (VerticalPanEvent) -> Void = { _ in },
+        onHorizontalPan: ((VerticalPanEvent) -> Void)? = nil,
         cornerRadius: CGFloat = 0
     ) {
         self.player = player
@@ -43,6 +46,7 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
         self.fillsView = fillsView
         self.onPinchZoom = onPinchZoom
         self.onVerticalPan = onVerticalPan
+        self.onHorizontalPan = onHorizontalPan
         self.cornerRadius = cornerRadius
     }
 
@@ -141,13 +145,40 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
             pan.maximumNumberOfTouches = 1
             pan.delegate = self
             view.addGestureRecognizer(pan)
+
+            let hPan = UIPanGestureRecognizer(target: self, action: #selector(handleHorizontalPan(_:)))
+            hPan.maximumNumberOfTouches = 1
+            hPan.delegate = self
+            view.addGestureRecognizer(hPan)
+            horizontalPan = hPan
         }
 
-        /// Only start the pan for mostly-vertical swipes.
+        private weak var horizontalPan: UIPanGestureRecognizer?
+
+        /// The vertical pan starts for mostly-vertical swipes, the horizontal one for mostly-horizontal
+        /// swipes, and only while `onHorizontalPan` is set.
         public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
             let v = pan.velocity(in: pan.view)
+            if pan === horizontalPan {
+                return parent.onHorizontalPan != nil && abs(v.x) > abs(v.y)
+            }
             return abs(v.y) > abs(v.x)
+        }
+
+        @objc private func handleHorizontalPan(_ gesture: UIPanGestureRecognizer) {
+            guard let handler = parent.onHorizontalPan else { return }
+            let tx = gesture.translation(in: gesture.view?.window).x
+            switch gesture.state {
+            case .changed:
+                handler(.changed(translation: tx))
+            case .ended:
+                handler(.ended(translation: tx, velocity: gesture.velocity(in: gesture.view?.window).x))
+            case .cancelled, .failed:
+                handler(.ended(translation: 0, velocity: 0))
+            default:
+                break
+            }
         }
 
         @objc private func handleSingleTap(_ gesture: UITapGestureRecognizer) {

@@ -195,12 +195,9 @@ public struct PlayerOverlayView: View {
                             backSkipTaps += 1
                             onSkip(-10)
                         } label: {
-                            Image(systemName: "gobackward.10")
-                                .font(.system(size: 28, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .rotationEffect(.degrees(Double(backSkipTaps) * -360))
-                                .animation(.spring(response: 0.45, dampingFraction: 0.7), value: backSkipTaps)
+                            SkipButtonLabel(isForward: false, taps: backSkipTaps)
                         }
+                        .buttonStyle(NoDimButtonStyle())
 
                         if engine.isLoading {
                             ProgressView()
@@ -218,12 +215,9 @@ public struct PlayerOverlayView: View {
                             forwardSkipTaps += 1
                             onSkip(10)
                         } label: {
-                            Image(systemName: "goforward.10")
-                                .font(.system(size: 28, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .rotationEffect(.degrees(Double(forwardSkipTaps) * 360))
-                                .animation(.spring(response: 0.45, dampingFraction: 0.7), value: forwardSkipTaps)
+                            SkipButtonLabel(isForward: true, taps: forwardSkipTaps)
                         }
+                        .buttonStyle(NoDimButtonStyle())
                     }
 
                     Spacer()
@@ -368,6 +362,8 @@ public struct VideoDetailView: View {
     @State private var fullscreenDrag: CGFloat = 0
     /// Downward drag on the mini video: swiping it away closes the player.
     @State private var miniDismissDrag: CGFloat = 0
+    /// Left-to-right drag on the mini video: sliding it off the right edge closes the player.
+    @State private var miniSwipeX: CGFloat = 0
     @State private var containerSize: CGSize = UIScreen.main.bounds.size
     @State private var seekFeedback: SeekFeedback?
     @State private var seekFeedbackDismiss: Task<Void, Never>?
@@ -408,6 +404,7 @@ public struct VideoDetailView: View {
                         if isFullscreen { settings.fullscreenZoomToFill = zoomIn }
                     },
                     onVerticalPan: handleVerticalPan,
+                    onHorizontalPan: isFullscreen || engine.isPlayerExpanded ? nil : handleMiniSwipe,
                     cornerRadius: videoCornerRadius(geo.size)
                 )
                 .ignoresSafeArea(edges: isFullscreen ? .all : [])
@@ -446,6 +443,19 @@ public struct VideoDetailView: View {
                     .clipShape(RoundedRectangle(cornerRadius: videoCornerRadius(geo.size), style: .continuous))
                     .opacity(Double(max(0, collapse * 4 - 3)))
                     .allowsHitTesting(collapse == 1)
+                    // The buttons cover part of the mini video: let a sideways drag on them swipe too.
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                            .onChanged { value in
+                                guard abs(value.translation.width) > abs(value.translation.height) || miniSwipeX != 0 else { return }
+                                handleMiniSwipe(.changed(translation: value.translation.width))
+                            }
+                            .onEnded { value in
+                                guard miniSwipeX != 0 else { return }
+                                handleMiniSwipe(.ended(translation: value.translation.width, velocity: value.velocity.width))
+                            },
+                        isEnabled: collapse == 1
+                    )
             }
             .frame(
                 width: geo.size.width,
@@ -458,10 +468,10 @@ public struct VideoDetailView: View {
             .scaleEffect(isFullscreen ? 1 : 1 - (1 - miniScale(geo.size)) * collapse, anchor: .topLeading)
             .shadow(color: .black.opacity(0.35 * Double(collapse)), radius: 10, y: 4)
             .offset(
-                x: isFullscreen ? 0 : collapse * miniOrigin(geo.size).x,
+                x: isFullscreen ? 0 : collapse * miniOrigin(geo.size).x + miniSwipeX,
                 y: isFullscreen ? fullscreenDrag * 0.5 : collapse * miniOrigin(geo.size).y + miniDismissDrag
             )
-            .opacity(Double(1 - min(1, miniDismissDrag / 160)))
+            .opacity(Double(1 - min(1, max(miniDismissDrag / 160, miniSwipeX / miniSwipeFadeDistance(geo.size)))))
             .zIndex(1)
 
             if !isFullscreen {
@@ -624,6 +634,32 @@ public struct VideoDetailView: View {
             collapse = expanded ? 0 : 1
             upDrag = 0
             miniDismissDrag = 0
+            miniSwipeX = 0
+        }
+    }
+
+    /// How far the mini video slides right before it has fully faded: its own width.
+    private func miniSwipeFadeDistance(_ size: CGSize) -> CGFloat {
+        max(1, size.width * miniScale(size))
+    }
+
+    /// Mini player: a left-to-right swipe slides the video off the right edge and closes it.
+    /// A leftward drag resists and springs back.
+    private func handleMiniSwipe(_ event: VideoPlayerLayerView.VerticalPanEvent) {
+        switch event {
+        case .changed(let translation):
+            miniSwipeX = translation >= 0 ? translation : -pow(-translation, 0.7)
+        case .ended(let translation, let velocity):
+            let width = miniSwipeFadeDistance(containerSize)
+            if translation > width * 0.35 || (velocity > 600 && translation > 10) {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    miniSwipeX = width + 24
+                } completion: {
+                    engine.stopAndClear()
+                }
+            } else {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { miniSwipeX = 0 }
+            }
         }
     }
 
@@ -1086,6 +1122,74 @@ public struct PlaylistPickerSheet: View {
             playlist.items.append(item)
         }
         try? modelContext.save()
+    }
+}
+
+// MARK: - Skip buttons
+
+/// A button that draws its label as is: no dimming while pressed (the label animates itself).
+struct NoDimButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.contentShape(Rectangle())
+    }
+}
+
+/// The ±10 s button. On each tap the arrow kicks a quarter turn in its direction and snaps back,
+/// with a small press, while a "+10" / "-10" slides out to the side and fades.
+struct SkipButtonLabel: View {
+    let isForward: Bool
+    /// Bumped on each tap: replays the animation.
+    let taps: Int
+
+    @State private var floatOffset: CGFloat = 28
+    @State private var floatOpacity: Double = 0
+
+    private struct Kick {
+        var angle = 0.0
+        var scale = 1.0
+    }
+
+    var body: some View {
+        let direction: CGFloat = isForward ? 1 : -1
+        Image(systemName: isForward ? "goforward.10" : "gobackward.10")
+            .font(.system(size: 28, weight: .semibold))
+            .foregroundStyle(.white)
+            .keyframeAnimator(initialValue: Kick(), trigger: taps) { view, kick in
+                view
+                    .rotationEffect(.degrees(kick.angle * Double(direction)))
+                    .scaleEffect(kick.scale)
+            } keyframes: { _ in
+                KeyframeTrack(\.angle) {
+                    CubicKeyframe(35, duration: 0.12)
+                    SpringKeyframe(0, duration: 0.4, spring: .bouncy)
+                }
+                KeyframeTrack(\.scale) {
+                    CubicKeyframe(0.82, duration: 0.1)
+                    SpringKeyframe(1, duration: 0.35, spring: .bouncy)
+                }
+            }
+            .overlay {
+                Text(isForward ? "+10" : "-10")
+                    .font(.system(size: 15, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .fixedSize()
+                    .offset(x: floatOffset * direction)
+                    .opacity(floatOpacity)
+                    .allowsHitTesting(false)
+            }
+            .padding(6)
+            .onChange(of: taps) {
+                // Restart from the icon, pop in, slide out and fade.
+                var reset = Transaction()
+                reset.disablesAnimations = true
+                withTransaction(reset) {
+                    floatOffset = 28
+                    floatOpacity = 0
+                }
+                withAnimation(.easeOut(duration: 0.12)) { floatOpacity = 1 }
+                withAnimation(.easeOut(duration: 0.55)) { floatOffset = 52 }
+                withAnimation(.easeIn(duration: 0.25).delay(0.35)) { floatOpacity = 0 }
+            }
     }
 }
 
