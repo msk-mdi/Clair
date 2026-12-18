@@ -13,6 +13,8 @@ ytb-noads-ios/
 ├── project.yml                         # XcodeGen spec (source of truth for Clair.xcodeproj)
 ├── Clair.xcodeproj                     # Generated via `xcodegen generate`
 ├── PLAN.md                             # Original architecture & feature plan
+├── source.json                         # SideStore/AltStore source (updated by CI on each v* tag)
+├── scripts/update_source.py            # Adds a release to source.json
 ├── Packages/ClairCore/                 # Pure Swift package (iOS 17+ & macOS 14+ for fast `swift test`)
 │   ├── Package.swift
 │   ├── Sources/ClairCore/

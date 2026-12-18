@@ -92,3 +92,49 @@ jobs:
               --title "Clair $TAG" \
               --generate-notes
           fi
+
+  update-source:
+    name: Update SideStore source
+    needs: build-ipa
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout main (SHA-256)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          AUTH_HEADER="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git config http.extraHeader "${AUTH_HEADER}"
+          git fetch --tags origin main
+          git checkout -B main FETCH_HEAD
+
+      - name: Add release to source.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          BUILD=$(git show "$TAG:project.yml" | sed -n 's/.*CFBundleVersion: "\(.*\)"/\1/p')
+          read -r DATE SIZE < <(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json publishedAt,assets \
+            --jq '[.publishedAt, (.assets[] | select(.name == "Clair.ipa") | .size)] | @tsv')
+          PREV=$(git tag --sort=-creatordate --merged "$TAG" | grep -v -x "$TAG" | head -n 1)
+          git log ${PREV:+$PREV..}"$TAG" --format='- %s' \
+            | grep -v -E '^- (Bump version|Initial commit)' > "$RUNNER_TEMP/notes.txt" || true
+          python3 scripts/update_source.py \
+            --version "${TAG#v}" --build "$BUILD" --date "$DATE" --size "$SIZE" \
+            --url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/Clair.ipa" \
+            --notes-file "$RUNNER_TEMP/notes.txt"
+
+      - name: Commit and push source.json
+        run: |
+          if git diff --quiet source.json; then
+            echo "source.json unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update source.json for ${GITHUB_REF_NAME}" source.json
+          git push origin main

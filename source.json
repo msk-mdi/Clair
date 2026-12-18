@@ -1,0 +1,82 @@
+{
+  "name": "Clair",
+  "identifier": "com.clair.source",
+  "subtitle": "Client YouTube natif, sans publicité",
+  "description": "Source officielle de Clair. Ajoutez-la dans SideStore pour recevoir automatiquement les nouvelles versions.",
+  "iconURL": "https://raw.githubusercontent.com/msk-mdi/Clair/main/Clair/Assets.xcassets/AppIcon.appiconset/AppIcon-Light.png",
+  "website": "https://github.com/msk-mdi/Clair",
+  "tintColor": "#256FE5",
+  "featuredApps": [
+    "com.clair.Clair"
+  ],
+  "apps": [
+    {
+      "name": "Clair",
+      "bundleIdentifier": "com.clair.Clair",
+      "developerName": "msk-mdi",
+      "subtitle": "YouTube natif, sans publicité",
+      "localizedDescription": "Clair est un client YouTube natif pour iOS, sans publicité : lecture AVPlayer, Picture in Picture, lecture en arrière-plan, SponsorBlock, Return YouTube Dislike, abonnements par RSS et téléchargements. Tout reste sur l'appareil, sans serveur intermédiaire.",
+      "iconURL": "https://raw.githubusercontent.com/msk-mdi/Clair/main/Clair/Assets.xcassets/AppIcon.appiconset/AppIcon-Light.png",
+      "tintColor": "#256FE5",
+      "category": "entertainment",
+      "screenshots": [],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      },
+      "versions": [
+        {
+          "version": "1.2.1",
+          "buildVersion": "6",
+          "date": "2026-12-17T13:59:54Z",
+          "localizedDescription": "- Swipe the mini player away and rework the skip button animation",
+          "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.2.1/Clair.ipa",
+          "size": 6065353,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.2.0",
+          "buildVersion": "5",
+          "date": "2026-12-15T11:25:34Z",
+          "localizedDescription": "- Show comment replies on their own screen\n- Add Discover categories and a comments section\n- Shrink player into a corner mini video, add seek feedback and app version",
+          "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.2.0/Clair.ipa",
+          "size": 6058061,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.1.1",
+          "buildVersion": "4",
+          "date": "2026-12-10T14:07:54Z",
+          "localizedDescription": "- Fix channel page overflowing screen width",
+          "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.1.1/Clair.ipa",
+          "size": 5952541,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.1.0",
+          "buildVersion": "3",
+          "date": "2026-12-10T12:37:44Z",
+          "localizedDescription": "- Fix fullscreen playback, add swipe-down to minimize and zoom-to-fill",
+          "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.1.0/Clair.ipa",
+          "size": 5951765,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.0.1",
+          "buildVersion": "2",
+          "date": "2026-12-09T22:48:31Z",
+          "localizedDescription": "- Build CI IPA on macos-26 (iOS 26+ SDK) and bump version to 1.0.1\n- Fix CI checkout for SHA-256 git repository\n- Add GitHub Actions CI workflow to build unsigned iOS IPA\n- Optimize playback startup, streaming, SwiftUI rendering, and caching\n- Add Clair iOS app and ClairCore package",
+          "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.0.1/Clair.ipa",
+          "size": 5938024,
+          "minOSVersion": "17.0"
+        }
+      ],
+      "version": "1.2.1",
+      "versionDate": "2026-12-17T13:59:54Z",
+      "versionDescription": "- Swipe the mini player away and rework the skip button animation",
+      "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.2.1/Clair.ipa",
+      "size": 6065353
+    }
+  ],
+  "news": []
+}
