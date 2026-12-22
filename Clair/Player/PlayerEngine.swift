@@ -76,6 +76,10 @@ public final class PlayerEngine {
     private let resourceLoaderQueue = DispatchQueue(label: "com.clair.resourceloader", qos: .userInitiated)
     private var skippedSegmentIDs: Set<String> = []
     private var lastHistorySaveTime: Double = 0
+    /// False until `currentTime` belongs to `currentVideo`: saving before that would erase its resume position.
+    private var canSaveProgress = false
+    /// Position the current item still has to seek to. Until it gets there, its own clock (at 0) is ignored.
+    private var pendingSeekTime: Double?
     private var cachedHistoryEntry: WatchHistoryEntry?
     private var loadTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
@@ -125,20 +129,19 @@ public final class PlayerEngine {
         if expand {
             isPlayerExpanded = true
         }
-        guard let localURL = item.localFileURL else {
-            errorMessage = "Downloaded file could not be located."
-            return
-        }
         loadTask?.cancel()
+        saveWatchHistory(force: true)
         cancelPendingPlaybackSetup()
+        player.replaceCurrentItem(with: nil)
         resetTransientState()
-        isLoading = false
         isPlayingOffline = true
+        activeQuality = item.mediaKind == .audio ? .audioOnly : .auto
         currentVideo = VideoDetails(
             id: item.videoId,
             title: item.title,
             channelId: item.channelId,
             channelName: item.channelName,
+            thumbnailURL: URL(string: "https://i.ytimg.com/vi/\(item.videoId)/hqdefault.jpg"),
             durationSeconds: item.durationSeconds
         )
         duration = Double(item.durationSeconds)
@@ -146,13 +149,22 @@ public final class PlayerEngine {
             artworkImage = UIImage(data: thumbData)
         }
 
+        guard let localURL = item.localFileURL, FileManager.default.fileExists(atPath: localURL.path) else {
+            errorMessage = "The downloaded file is missing."
+            return
+        }
         let playerItem = AVPlayerItem(url: localURL)
         playerItem.audioTimePitchAlgorithm = .timeDomain
+        observePlayerItemStatus(playerItem, generation: playbackGeneration, isLastCandidate: true, onFailure: {})
         player.replaceCurrentItem(with: playerItem)
         let speed = settings?.defaultPlaybackSpeed ?? 1.0
         playbackSpeed = speed
         player.defaultRate = speed
-        resumeFromHistoryIfAvailable(videoId: item.videoId)
+        if let time = historyResumeTime(videoId: item.videoId) {
+            pendingSeekTime = time
+            seek(to: time)
+        }
+        canSaveProgress = true
         play()
         updateNowPlayingInfo()
     }
@@ -166,12 +178,11 @@ public final class PlayerEngine {
         player.replaceCurrentItem(with: nil)
         resetTransientState()
         isLoading = true
-        isLoadingNext = false
-        errorMessage = nil
 
-        // Check offline download first
+        // Check offline download first. An audio-only one would look like a black screen, so it only plays from Downloads.
         if let context = modelContext,
            let downloaded = fetchDownloadedItem(videoId: videoId, in: context),
+           downloaded.mediaKind == .video,
            let localURL = downloaded.localFileURL,
            FileManager.default.fileExists(atPath: localURL.path) {
             playOffline(item: downloaded, expand: isPlayerExpanded)
@@ -219,8 +230,10 @@ public final class PlayerEngine {
                 self.activeQuality = self.settings?.preferredQuality ?? .auto
                 self.playbackSpeed = self.settings?.defaultPlaybackSpeed ?? 1.0
 
-                let resumeTime = self.historyResumeTime(videoId: videoId)
+                // A live stream restarts at the live edge.
+                let resumeTime = details.isLive ? nil : self.historyResumeTime(videoId: videoId)
                 if let resumeTime { self.currentTime = resumeTime }
+                self.canSaveProgress = true
                 self.updateCurrentChapter(at: self.currentTime)
                 self.startPlayback(streams: streams, quality: self.activeQuality, seekTo: resumeTime)
                 self.isLoading = false
@@ -268,6 +281,12 @@ public final class PlayerEngine {
     }
 
     public func play() {
+        if let item = player.currentItem, item.duration.seconds.isFinite, item.duration.seconds > 0,
+           item.currentTime().seconds >= item.duration.seconds - 0.25 {
+            // Finished: playing from the end would do nothing.
+            skippedSegmentIDs = []
+            seek(to: 0)
+        }
         player.defaultRate = playbackSpeed
         player.play()
         player.rate = playbackSpeed
@@ -297,6 +316,7 @@ public final class PlayerEngine {
 
     public func seek(to seconds: Double) {
         let clamped = max(0, duration > 0 ? min(seconds, duration) : seconds)
+        if pendingSeekTime != nil || player.currentItem == nil { pendingSeekTime = clamped }
         let cmTime = CMTime(seconds: clamped, preferredTimescale: 600)
         player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
         currentTime = clamped
@@ -331,7 +351,6 @@ public final class PlayerEngine {
         isPlayerExpanded = false
         isFullscreen = false
         currentVideo = nil
-        currentStreams = nil
         resetTransientState()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
@@ -339,6 +358,12 @@ public final class PlayerEngine {
     // MARK: - Private Playback Helpers
 
     private func resetTransientState() {
+        currentStreams = nil
+        errorMessage = nil
+        isLoading = false
+        isLoadingNext = false
+        canSaveProgress = false
+        pendingSeekTime = nil
         currentTime = 0
         duration = 0
         bufferedTime = 0
@@ -424,6 +449,7 @@ public final class PlayerEngine {
         cancelPendingPlaybackSetup()
         let generation = playbackGeneration
         wantsToPlay = autoPlay
+        pendingSeekTime = seekTo.flatMap { $0 > 1 ? $0 : nil }
         startStallMonitor(generation: generation)
 
         let tryNext: () -> Void = { [weak self] in
@@ -449,8 +475,8 @@ public final class PlayerEngine {
             }
             self.observePlayerItemStatus(item, generation: generation, isLastCandidate: candidateIndex + 1 >= candidates.count, onFailure: tryNext)
             self.player.replaceCurrentItem(with: item)
-            if let seekTo, seekTo > 1 {
-                self.player.seek(to: CMTime(seconds: seekTo, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            if let target = self.pendingSeekTime {
+                self.player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
             }
             if self.wantsToPlay {
                 self.play()
@@ -549,7 +575,23 @@ public final class PlayerEngine {
                     playerLogger.notice("AVPlayerItem readyToPlay")
                     wasReady = true
                     self.errorMessage = nil
+                    self.finishPendingSeek(generation: generation)
                 }
+            }
+        }
+    }
+
+    /// Seeks again now that the item is ready (a completion handler isn't allowed before), then trusts its clock.
+    private func finishPendingSeek(generation: Int) {
+        guard let target = pendingSeekTime else { return }
+        player.seek(
+            to: CMTime(seconds: target, preferredTimescale: 600),
+            toleranceBefore: .zero,
+            toleranceAfter: .zero
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.playbackGeneration == generation else { return }
+                self.pendingSeekTime = nil
             }
         }
     }
@@ -735,7 +777,7 @@ public final class PlayerEngine {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let secs = cmTime.seconds
-                guard secs.isFinite else { return }
+                guard secs.isFinite, self.pendingSeekTime == nil else { return }
                 if abs(self.currentTime - secs) >= 0.05 {
                     self.currentTime = secs
                 }
@@ -853,14 +895,8 @@ public final class PlayerEngine {
         return (entry.watchedSeconds > 5 && entry.progress < 0.95) ? entry.watchedSeconds : nil
     }
 
-    private func resumeFromHistoryIfAvailable(videoId: String) {
-        if let time = historyResumeTime(videoId: videoId) {
-            seek(to: time)
-        }
-    }
-
     private func saveWatchHistory(force: Bool) {
-        guard let context = modelContext, let video = currentVideo, !video.id.isEmpty else { return }
+        guard canSaveProgress, let context = modelContext, let video = currentVideo, !video.id.isEmpty else { return }
         lastHistorySaveTime = currentTime
         let videoId = video.id
 

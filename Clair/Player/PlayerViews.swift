@@ -145,15 +145,18 @@ public struct PlayerOverlayView: View {
 
                         // Quality & Speed Menu
                         Menu {
-                            Menu("Quality (\(engine.activeQuality.rawValue))") {
-                                ForEach(VideoQualityPreference.allCases) { quality in
-                                    Button {
-                                        engine.selectQuality(quality)
-                                    } label: {
-                                        if engine.activeQuality == quality {
-                                            Label(quality.rawValue, systemImage: "checkmark")
-                                        } else {
-                                            Text(quality.rawValue)
+                            // A downloaded file has a single quality.
+                            if !engine.isPlayingOffline {
+                                Menu("Quality (\(engine.activeQuality.rawValue))") {
+                                    ForEach(VideoQualityPreference.allCases) { quality in
+                                        Button {
+                                            engine.selectQuality(quality)
+                                        } label: {
+                                            if engine.activeQuality == quality {
+                                                Label(quality.rawValue, systemImage: "checkmark")
+                                            } else {
+                                                Text(quality.rawValue)
+                                            }
                                         }
                                     }
                                 }
