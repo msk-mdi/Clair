@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import AVFoundation
 import OSLog
+import os
 import ClairCore
 
 private let downloadLogger = Logger(subsystem: "com.clair.Clair", category: "Downloads")
@@ -47,8 +48,7 @@ public final class DownloadManager: NSObject {
     private var tasksFailedWhileReconnecting: Set<Int> = []
     private var finishing: Set<String> = []
     private var busyCount = 0
-    private let progressLock = NSLock()
-    private nonisolated(unsafe) var lastReportedProgress: [String: Double] = [:]
+    private nonisolated let lastReportedProgress = OSAllocatedUnfairLock(initialState: [String: Double]())
 
     private static weak var current: DownloadManager?
     private static var backgroundCompletionHandlers: [String: () -> Void] = [:]
@@ -863,20 +863,15 @@ public final class DownloadManager: NSObject {
     }
 
     private nonisolated func shouldPublishProgress(_ progress: Double, for videoId: String) -> Bool {
-        progressLock.lock()
-        defer { progressLock.unlock() }
-        let last = lastReportedProgress[videoId] ?? -1
-        if progress >= 1.0 || abs(progress - last) >= 0.01 {
-            lastReportedProgress[videoId] = progress
+        lastReportedProgress.withLock { reported in
+            guard progress >= 1.0 || abs(progress - (reported[videoId] ?? -1)) >= 0.01 else { return false }
+            reported[videoId] = progress
             return true
         }
-        return false
     }
 
     private nonisolated func clearReportedProgress(for videoId: String) {
-        progressLock.lock()
-        lastReportedProgress.removeValue(forKey: videoId)
-        progressLock.unlock()
+        lastReportedProgress.withLock { _ = $0.removeValue(forKey: videoId) }
     }
 }
 

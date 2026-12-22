@@ -230,6 +230,7 @@ struct WatchHistoryListView: View {
     @Environment(PlayerEngine.self) private var engine
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \WatchHistoryEntry.lastWatchedAt, order: .reverse) private var history: [WatchHistoryEntry]
+    @State private var confirmClear = false
 
     var body: some View {
         List {
@@ -267,10 +268,15 @@ struct WatchHistoryListView: View {
         .toolbar {
             if !history.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Clear", role: .destructive) {
-                        for entry in history { modelContext.delete(entry) }
-                        try? modelContext.save()
-                    }
+                    Button("Clear", role: .destructive) { confirmClear = true }
+                        .confirmationDialog("Clear your watch history?", isPresented: $confirmClear, titleVisibility: .visible) {
+                            Button("Clear Watch History", role: .destructive) {
+                                for entry in history { modelContext.delete(entry) }
+                                try? modelContext.save()
+                            }
+                        } message: {
+                            Text("If sync is on, it is cleared on your other devices too.")
+                        }
                 }
             }
         }

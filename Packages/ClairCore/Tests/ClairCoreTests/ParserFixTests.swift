@@ -33,6 +33,13 @@ final class ParserFixTests: XCTestCase {
         XCTAssertEqual(page.videos[3].channelId, "", "A video that names its own channel must not get the page's id")
     }
 
+    func testContinuationVideosCanBeFilledFromTheChannel() throws {
+        let page = try browse(rows: [[["5.1M views", "5 months ago"]]], header: false)
+        let filled = InnerTubeParsers.fillingChannel(of: page.videos[0], from: ChannelSummary(id: Self.channelId, name: "MKBHD"))
+        XCTAssertEqual(filled.channelName, "MKBHD")
+        XCTAssertEqual(filled.channelId, Self.channelId)
+    }
+
     func testLockupsWithoutHeaderKeepTheirOwnChannel() throws {
         let page = try browse(rows: [
             [["5.1M views", "5 months ago"]],

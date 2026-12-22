@@ -152,7 +152,9 @@ public struct ChannelDetailView: View {
         defer { isLoadingMore = false }
         if let page = try? await engine.innerTube.fetchChannelVideos(channelId: channelId, continuation: token) {
             let known = Set(videos.map(\.id))
-            videos.append(contentsOf: page.videos.filter { !known.contains($0.id) })
+            videos.append(contentsOf: page.videos
+                .filter { !known.contains($0.id) }
+                .map { InnerTubeParsers.fillingChannel(of: $0, from: activeChannel) })
             continuationToken = page.continuationToken
         }
     }

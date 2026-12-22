@@ -110,7 +110,10 @@ Do **not** regress these hard-won YouTube InnerTube and `AVPlayer` fixes:
    - Adaptive (video-only H.264 + M4A) plays as an `AVMutableComposition` of two resource-loader-backed assets (`PlayerEngine.makeMergedComposition`).
    - A composition **hides loading errors**: after a 403 the item never fails, `timeControlStatus` stays `.playing` and the clock advances over a black or frozen picture. So `YouTubeResourceLoader` reports failed chunks through `onChunkFailure`, and `PlayerEngine` fetches new streams before the playhead gets there. Stalls over 15 s and failed items recover the same way, 3 times at most before showing an error.
    - **Download throttling**: a plain GET, or a single range well over 10 MB, runs at ~32 KB/s. `DownloadManager` therefore fetches files as 10 MB `&range=` chunks (`StreamChunks`) and joins them. YouTube's M4A files also declare twice their real duration, so audio downloads are re-wrapped (`repairDuration`).
-   - Never fall back from video to audio-only: it looks like a black screen.
+   - **HLS downloads stay where iOS puts them**: Apple forbids moving the `.movpkg`. `localRelativePath` stores them as `~/...`. Unfinished downloads are in `ClairDownloads/pending.json` and are reconnected at launch. HLS downloads fail in unsigned simulator builds: use `CODE_SIGN_IDENTITY=-` instead of `CODE_SIGNING_ALLOWED=NO`.
+   - Never fall back from video to audio-only: it looks like a black screen. For the same reason, an audio-only download only plays from the Downloads list.
+   - Dubbed videos list one audio track per language: use `isDefaultAudio` (`bestAudioStream` does).
+   - Live now is `videoDetails.isLive`; `isLiveContent` stays true after a livestream ends.
    - `ANDROID_VR` **requires** `"androidSdkVersion": 32` in `context.client`; omitting it causes YouTube to return an unplayable response.
    - Do **not** send `Origin` / `Referer` headers on native (`IOS`, `ANDROID_VR`) client requests — only on `WEB` clients.
    - `IOS` HLS streams often return `403` without a GVS Proof-of-Origin (PO) token.
@@ -122,7 +125,8 @@ Do **not** regress these hard-won YouTube InnerTube and `AVPlayer` fixes:
 
 4. **AVFoundation & SwiftUI Rules**:
    - `AVPlayer` cannot decode `video/webm` (`AVFoundationErrorDomain -11828 / -12847`). Always filter `PlaybackStreams` strictly to HLS or `video/mp4` (`avc1`).
-   - Configure `AVAudioSession` off `@MainActor` (e.g., `DispatchQueue.global(qos: .userInitiated).async`) to avoid main-thread hang warnings.
+   - Configure `AVAudioSession` off `@MainActor` (e.g., `DispatchQueue.global(qos: .userInitiated).async`) to avoid main-thread hang warnings. Activate it only when playback starts: it stops other apps' audio.
+   - `PlayerEngine` must not save progress before `canSaveProgress`, nor trust the player's clock while `pendingSeekTime` is set: both would overwrite the resume position with 0.
    - Deduplicate chapters extracted from `engagementPanels` by start time (`Int(startSeconds)`) because YouTube includes chapter lists multiple times in `/next` responses.
 
 5. **Folder Sync (iCloud Drive)**:

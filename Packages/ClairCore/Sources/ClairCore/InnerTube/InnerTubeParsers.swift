@@ -473,7 +473,8 @@ public enum InnerTubeParsers {
     }
 
     /// Channel pages leave the channel out of each video, so it comes from the page header.
-    private static func fillingChannel(of video: VideoSummary, from header: ChannelSummary) -> VideoSummary {
+    /// Continuation pages have no header either: callers fill it in from the first page.
+    public static func fillingChannel(of video: VideoSummary, from header: ChannelSummary) -> VideoSummary {
         guard video.channelName == unknownChannelName,
               video.channelId.isEmpty || video.channelId == header.id else { return video }
         return VideoSummary(
