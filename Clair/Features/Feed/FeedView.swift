@@ -168,7 +168,14 @@ public struct FeedView: View {
         }
         isLoading = true
         defer { isLoading = false }
-        subscriptionVideos = await engine.channelRSS.fetchAggregatedFeed(channelIds: ids, forceRefresh: force)
+        do {
+            subscriptionVideos = try await engine.channelRSS.fetchAggregatedFeed(channelIds: ids, forceRefresh: force)
+            errorMessage = nil
+        } catch {
+            // Keep whatever is on screen; the error only shows when the feed is empty.
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled { return }
+            if mode == .subscriptions { errorMessage = error.localizedDescription }
+        }
     }
 
     private func loadDiscover() async {

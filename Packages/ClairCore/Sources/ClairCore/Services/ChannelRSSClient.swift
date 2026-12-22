@@ -48,7 +48,8 @@ public actor ChannelRSSClient {
                 return cached.videos
             }
             guard (200...299).contains(http.statusCode) else {
-                return cached?.videos ?? []
+                if let cached { return cached.videos }
+                throw InnerTubeError.httpError(http.statusCode)
             }
             let videos = await Task.detached(priority: .userInitiated) {
                 Self.parseAtomFeed(data: data)
@@ -69,33 +70,52 @@ public actor ChannelRSSClient {
         return videos
     }
 
+    /// Channels that fail to load keep their cached videos. Throws only when no channel has anything to show.
     public func fetchAggregatedFeed(
         channelIds: [String],
         maxConcurrency: Int = 8,
         forceRefresh: Bool = false
-    ) async -> [VideoSummary] {
+    ) async throws -> [VideoSummary] {
         guard !channelIds.isEmpty else { return [] }
         var allVideos: [VideoSummary] = []
+        var loadedCount = 0
+        var lastError: Error?
 
-        await withTaskGroup(of: [VideoSummary].self) { group in
+        await withTaskGroup(of: Result<[VideoSummary], Error>.self) { group in
             var iterator = channelIds.makeIterator()
             for _ in 0..<min(maxConcurrency, channelIds.count) {
                 if let id = iterator.next() {
-                    group.addTask { (try? await self.fetchChannelVideos(channelId: id, forceRefresh: forceRefresh)) ?? [] }
+                    group.addTask { await self.videosOrCached(channelId: id, forceRefresh: forceRefresh) }
                 }
             }
 
             while let batch = await group.next() {
-                allVideos.append(contentsOf: batch)
+                switch batch {
+                case .success(let videos):
+                    loadedCount += 1
+                    allVideos.append(contentsOf: videos)
+                case .failure(let error):
+                    lastError = error
+                }
                 if let nextId = iterator.next() {
-                    group.addTask { (try? await self.fetchChannelVideos(channelId: nextId, forceRefresh: forceRefresh)) ?? [] }
+                    group.addTask { await self.videosOrCached(channelId: nextId, forceRefresh: forceRefresh) }
                 }
             }
         }
 
+        if loadedCount == 0, let lastError { throw lastError }
+
         var seen = Set<String>()
         let unique = allVideos.filter { seen.insert($0.id).inserted }
         return unique.sorted { ($0.publishedDate ?? .distantPast) > ($1.publishedDate ?? .distantPast) }
+    }
+
+    private func videosOrCached(channelId: String, forceRefresh: Bool) async -> Result<[VideoSummary], Error> {
+        do {
+            return .success(try await fetchChannelVideos(channelId: channelId, forceRefresh: forceRefresh))
+        } catch {
+            return cache[channelId].map { .success($0.videos) } ?? .failure(error)
+        }
     }
 
     public func clearCache() {
