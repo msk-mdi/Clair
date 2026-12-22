@@ -360,8 +360,17 @@ struct PlaylistDetailView: View {
     @Environment(\.modelContext) private var modelContext
 
     var body: some View {
+        // A sync can delete the playlist while it's on screen; its properties can't be read after that.
+        if playlist.modelContext == nil || playlist.isDeleted {
+            ContentUnavailableView("Playlist Deleted", systemImage: "music.note.list", description: Text("It was deleted on another device."))
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         let sorted = playlist.sortedItems
-        List {
+        return List {
             if sorted.isEmpty {
                 ContentUnavailableView("Empty Playlist", systemImage: "music.note.list", description: Text("Save videos from the player to add them here."))
             } else {

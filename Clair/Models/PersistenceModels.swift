@@ -106,7 +106,8 @@ public final class LocalPlaylist {
     }
 
     public var sortedItems: [PlaylistItem] {
-        items.sorted { $0.sortOrder < $1.sortOrder }
+        // Items added on two devices before they synced can share a sortOrder.
+        items.sorted { ($0.sortOrder, $0.addedAt) < ($1.sortOrder, $1.addedAt) }
     }
 }
 

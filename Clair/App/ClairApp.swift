@@ -8,6 +8,8 @@ struct ClairApp: App {
     @State private var playerEngine = PlayerEngine()
     @State private var downloadManager = DownloadManager()
 
+    @State private var syncManager: SyncManager
+
     let modelContainer: ModelContainer
 
     init() {
@@ -26,6 +28,7 @@ struct ClairApp: App {
         } catch {
             fatalError("Failed to initialize SwiftData ModelContainer: \(error)")
         }
+        _syncManager = State(initialValue: SyncManager(context: modelContainer.mainContext))
     }
 
     var body: some Scene {
@@ -34,6 +37,7 @@ struct ClairApp: App {
                 .environment(settings)
                 .environment(playerEngine)
                 .environment(downloadManager)
+                .environment(syncManager)
                 .onAppear {
                     playerEngine.settings = settings
                     playerEngine.modelContext = modelContainer.mainContext
@@ -55,6 +59,8 @@ struct ClairApp: App {
 
 struct MainTabView: View {
     @Environment(PlayerEngine.self) private var engine
+    @Environment(SyncManager.self) private var syncManager
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab: Int = 0
     @State private var preferredLandscape: UIInterfaceOrientationMask = .landscapeRight
 
@@ -88,6 +94,13 @@ struct MainTabView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: engine.currentVideo == nil)
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            switch phase {
+            case .active: syncManager.sync()
+            case .background: syncManager.syncInBackground()
+            default: break
+            }
+        }
         .onChange(of: engine.isPlayerExpanded) { _, expanded in
             if !expanded { engine.isFullscreen = false }
         }

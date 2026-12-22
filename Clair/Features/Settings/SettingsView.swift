@@ -75,6 +75,8 @@ public struct SettingsView: View {
                     Text("Uses privacy-preserving SHA-256 prefix lookups to skip sponsored segments, intros, and promos.")
                 }
 
+                SyncSettingsSection()
+
                 Section("Subscriptions & Backup") {
                     Button {
                         showImporter = true
@@ -111,7 +113,7 @@ public struct SettingsView: View {
                 } header: {
                     Text("Storage & Data")
                 } footer: {
-                    Text("Clair — Watch without the noise. Everything stays on your device.")
+                    Text("Clair — Watch without the noise. Your library stays on your device, and in your sync folder if you choose one.")
                 }
 
                 Section("About") {

@@ -684,7 +684,8 @@ public final class PlayerEngine {
         let videoId = video.id
 
         let existing: WatchHistoryEntry?
-        if let cached = cachedHistoryEntry, cached.videoId == videoId {
+        // The cached entry has no context once the user or a sync has deleted it.
+        if let cached = cachedHistoryEntry, cached.modelContext != nil, cached.videoId == videoId {
             existing = cached
         } else {
             let descriptor = FetchDescriptor<WatchHistoryEntry>(predicate: #Predicate { $0.videoId == videoId })

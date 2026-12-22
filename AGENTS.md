@@ -23,6 +23,9 @@ ytb-noads-ios/
 │   │   │   ├── InnerTubeClientProfile.swift  # ANDROID_VR, IOS, TVHTML5, WEB client configs
 │   │   │   ├── InnerTubeClient.swift         # /player, /next, /search, /browse + visitorData + fallbacks
 │   │   │   └── InnerTubeParsers.swift        # Ad stripping, Shorts tagging, lockupViewModel, chapters
+│   │   ├── Sync/
+│   │   │   ├── SyncDocument.swift            # Records, deletion dates and merge rules
+│   │   │   └── SyncFolder.swift              # Per-device JSON files, iCloud download handling
 │   │   └── Services/
 │   │       ├── ChannelRSSClient.swift        # Concurrent Atom XML subscription feed aggregator
 │   │       ├── SponsorBlockClient.swift      # CryptoKit SHA-256 4-char prefix lookup
@@ -40,13 +43,14 @@ ytb-noads-ios/
     │   ├── YouTubeResourceLoader.swift # AVAssetResourceLoaderDelegate (2 MB &range= chunking)
     │   ├── VideoPlayerLayerView.swift  # AVPlayerLayer + AVPictureInPictureController + gestures
     │   └── PlayerViews.swift           # Scrubber, PlayerOverlayView, VideoDetailView, MiniPlayerBar
+    ├── Sync/SyncManager.swift          # Folder bookmark, SwiftData capture/apply, sync triggers
     ├── Downloads/DownloadManager.swift # Background AVAssetDownloadURLSession & URLSession downloads
     └── Features/
         ├── Feed/FeedView.swift         # Subscriptions (RSS) & Discover (InnerTube)
         ├── Search/SearchView.swift     # Search, history, filters, pagination
         ├── Channel/ChannelDetailView.swift
         ├── Library/LibraryView.swift   # History, Downloads, Playlists, Subscriptions + Takeout import
-        └── Settings/SettingsView.swift
+        └── Settings/                   # SettingsView, SyncSettingsSection
 ```
 
 ---
@@ -115,6 +119,13 @@ Do **not** regress these hard-won YouTube InnerTube and `AVPlayer` fixes:
    - `AVPlayer` cannot decode `video/webm` (`AVFoundationErrorDomain -11828 / -12847`). Always filter `PlaybackStreams` strictly to HLS or `video/mp4` (`avc1`).
    - Configure `AVAudioSession` off `@MainActor` (e.g., `DispatchQueue.global(qos: .userInitiated).async`) to avoid main-thread hang warnings.
    - Deduplicate chapters extracted from `engagementPanels` by start time (`Int(startSeconds)`) because YouTube includes chapter lists multiple times in `/next` responses.
+
+5. **Folder Sync (iCloud Drive)**:
+   - CloudKit needs a paid developer account, so sync uses a folder picked in Files (security-scoped bookmark). Don't add an iCloud entitlement: free SideStore signing can't grant it.
+   - Each device writes only its own `clair-sync-<deviceId>.json`, holding the full merged library. All files are read and merged; the newest record wins.
+   - Deletions need no code where they happen: anything in the last sync result (`ClairSyncBase.json`) but missing from SwiftData is recorded as deleted. Never prune deletion dates, since a retired device's file would bring the items back.
+   - `SyncManager.runOnce` must not suspend between capturing the library and saving the base.
+   - When adding a synced field, make it optional in `SyncDocument`, or older files stop decoding.
 
 ---
 
