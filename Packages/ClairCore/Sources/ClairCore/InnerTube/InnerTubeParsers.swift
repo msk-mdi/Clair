@@ -812,8 +812,9 @@ public enum InnerTubeParsers {
         guard let channelId = dict["channelId"] as? String, !channelId.isEmpty else { return nil }
         let name = extractText(dict["title"]) ?? "Unknown Channel"
         let avatar = extractBestThumbnailURL(from: dict["thumbnail"] as? [String: Any])
-        let subs = extractText(dict["videoCountText"]) ?? extractText(dict["subscriberCountText"])
         let handle = extractText(dict["subscriberCountText"])
+        // YouTube puts the handle in `subscriberCountText` and the subscribers in `videoCountText`, when there are any.
+        let subs = extractText(dict["videoCountText"]) ?? (handle?.hasPrefix("@") == true ? nil : handle)
         let snippet = extractText(dict["descriptionSnippet"])
         return ChannelSummary(
             id: channelId,
