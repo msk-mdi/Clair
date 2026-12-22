@@ -3,11 +3,15 @@ import AVKit
 import AVFoundation
 
 public struct VideoPlayerLayerView: UIViewRepresentable {
+    /// Longest gap between the two taps of a double tap.
+    static let doubleTapWindow: TimeInterval = 0.35
+
     public let player: AVPlayer
     public let autoStartPiP: Bool
     @Binding public var isPiPActive: Bool
     @Binding public var pipToggleToken: Int
     public var onDoubleTapSeek: (Double) -> Void
+    /// Called on the first tap without waiting for a second one, so it also precedes `onDoubleTapSeek`.
     public var onSingleTap: () -> Void
     /// Zoom the video to fill its view (aspect fill, crops edges) instead of fitting it.
     public var fillsView: Bool
@@ -130,13 +134,9 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
 
         func attachGestures(to view: PlayerContainerUIView) {
             self.containerView = view
-            let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
-            doubleTap.numberOfTapsRequired = 2
-            view.addGestureRecognizer(doubleTap)
-
-            let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
-            singleTap.require(toFail: doubleTap)
-            view.addGestureRecognizer(singleTap)
+            // One recognizer for both: a separate double-tap recognizer would hold back every single tap.
+            let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+            view.addGestureRecognizer(tap)
 
             let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
             view.addGestureRecognizer(pinch)
@@ -181,8 +181,36 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
             }
         }
 
-        @objc private func handleSingleTap(_ gesture: UITapGestureRecognizer) {
-            parent.onSingleTap()
+        private var firstTap: (time: TimeInterval, location: CGPoint)?
+        private var lastDoubleTapTime: TimeInterval = -.infinity
+        private var delayedSingleTap: DispatchWorkItem?
+
+        @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            let now = CACurrentMediaTime()
+            let location = gesture.location(in: view)
+            let window = VideoPlayerLayerView.doubleTapWindow
+
+            if let first = firstTap,
+               now - first.time < window,
+               hypot(location.x - first.location.x, location.y - first.location.y) < 60 {
+                firstTap = nil
+                lastDoubleTapTime = now
+                delayedSingleTap?.cancel()
+                parent.onDoubleTapSeek(location.x < view.bounds.width / 2 ? -10 : 10)
+                return
+            }
+
+            firstTap = (now, location)
+            delayedSingleTap?.cancel()
+            if now - lastDoubleTapTime < window * 2 {
+                // Probably another double tap: wait, so the controls don't flash between seeks.
+                let work = DispatchWorkItem { [weak self] in self?.parent.onSingleTap() }
+                delayedSingleTap = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + window, execute: work)
+            } else {
+                parent.onSingleTap()
+            }
         }
 
         @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
@@ -225,13 +253,6 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
                 }
             }
             observers.append(contentsOf: [bg, fg])
-        }
-
-        @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
-            guard let view = gesture.view else { return }
-            let x = gesture.location(in: view).x
-            let delta: Double = x < view.bounds.width / 2 ? -10 : 10
-            parent.onDoubleTapSeek(delta)
         }
 
         @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {

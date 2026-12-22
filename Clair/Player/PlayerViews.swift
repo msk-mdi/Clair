@@ -101,6 +101,9 @@ public struct PlayerOverlayView: View {
     /// Bumped on each tap so the skip icons spin.
     @State var backSkipTaps = 0
     @State var forwardSkipTaps = 0
+    /// False just after the controls appear, so the second tap of a double tap reaches the video
+    /// instead of a button that showed up under the finger.
+    @State private var buttonsAcceptTaps = false
 
     private let speeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
 
@@ -227,6 +230,7 @@ public struct PlayerOverlayView: View {
                         .padding(.horizontal, 14)
                         .padding(.bottom, 8)
                 }
+                .allowsHitTesting(buttonsAcceptTaps)
             }
 
             // Floating SponsorBlock Manual Skip Pill or Auto-Skip Undo Toast
@@ -265,6 +269,13 @@ public struct PlayerOverlayView: View {
                     }
                 }
             }
+        }
+        .task(id: showControls) {
+            buttonsAcceptTaps = false
+            guard showControls else { return }
+            try? await Task.sleep(for: .seconds(VideoPlayerLayerView.doubleTapWindow))
+            guard !Task.isCancelled else { return }
+            buttonsAcceptTaps = true
         }
     }
 }
@@ -348,6 +359,8 @@ public struct VideoDetailView: View {
     @Query private var downloadedItems: [DownloadedItem]
 
     @State private var showControls = true
+    /// The last tap opened the mini player: a second quick tap must not seek.
+    @State private var lastTapExpandedPlayer = false
     @State private var pipToggleToken = 0
     @State private var showChaptersSheet = false
     @State private var showDescriptionExpanded = false
@@ -390,12 +403,13 @@ public struct VideoDetailView: View {
                     isPiPActive: Bindable(engine).isPiPActive,
                     pipToggleToken: $pipToggleToken,
                     onDoubleTapSeek: { delta in
-                        guard engine.isPlayerExpanded else { return }
+                        guard engine.isPlayerExpanded, !lastTapExpandedPlayer else { return }
                         doubleTapSeek(by: delta)
                     },
                     onSingleTap: {
+                        lastTapExpandedPlayer = !engine.isPlayerExpanded
                         if engine.isPlayerExpanded {
-                            withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
+                            withAnimation(.easeOut(duration: showControls ? 0.2 : 0.1)) { showControls.toggle() }
                         } else {
                             settle(expanded: true)
                         }
