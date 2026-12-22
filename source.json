@@ -26,6 +26,15 @@
       },
       "versions": [
         {
+          "version": "1.3.0",
+          "buildVersion": "7",
+          "date": "2026-12-22T12:48:48Z",
+          "localizedDescription": "- Adapt the layout for iPad\n- Sync history, playlists and subscriptions through an iCloud Drive folder\n- Add a SideStore source updated on each release",
+          "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.3.0/Clair.ipa",
+          "size": 6175585,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.2.1",
           "buildVersion": "6",
           "date": "2026-12-17T13:59:54Z",
@@ -71,11 +80,11 @@
           "minOSVersion": "17.0"
         }
       ],
-      "version": "1.2.1",
-      "versionDate": "2026-12-17T13:59:54Z",
-      "versionDescription": "- Swipe the mini player away and rework the skip button animation",
-      "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.2.1/Clair.ipa",
-      "size": 6065353
+      "version": "1.3.0",
+      "versionDate": "2026-12-22T12:48:48Z",
+      "versionDescription": "- Adapt the layout for iPad\n- Sync history, playlists and subscriptions through an iCloud Drive folder\n- Add a SideStore source updated on each release",
+      "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.3.0/Clair.ipa",
+      "size": 6175585
     }
   ],
   "news": []
