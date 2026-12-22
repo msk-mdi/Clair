@@ -403,6 +403,7 @@ public struct VideoDetailView: View {
                 VideoPlayerLayerView(
                     player: engine.player,
                     autoStartPiP: settings.autoStartPiP,
+                    keepsPlayingInBackground: settings.backgroundAudioEnabled,
                     isPiPActive: Bindable(engine).isPiPActive,
                     pipToggleToken: $pipToggleToken,
                     onDoubleTapSeek: { delta in

@@ -60,6 +60,7 @@ struct ClairApp: App {
 struct MainTabView: View {
     @Environment(PlayerEngine.self) private var engine
     @Environment(SyncManager.self) private var syncManager
+    @Environment(AppSettings.self) private var settings
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab: Int = 0
     @State private var preferredLandscape: UIInterfaceOrientationMask = .landscapeRight
@@ -100,6 +101,9 @@ struct MainTabView: View {
             case .background: syncManager.syncInBackground()
             default: break
             }
+        }
+        .onChange(of: settings.backgroundAudioEnabled, initial: true) { _, enabled in
+            engine.setKeepsPlayingInBackground(enabled)
         }
         .onChange(of: engine.isPlayerExpanded) { _, expanded in
             if !expanded { engine.isFullscreen = false }

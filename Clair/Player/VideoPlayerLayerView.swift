@@ -8,6 +8,7 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
 
     public let player: AVPlayer
     public let autoStartPiP: Bool
+    public let keepsPlayingInBackground: Bool
     @Binding public var isPiPActive: Bool
     @Binding public var pipToggleToken: Int
     public var onDoubleTapSeek: (Double) -> Void
@@ -31,6 +32,7 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
     public init(
         player: AVPlayer,
         autoStartPiP: Bool,
+        keepsPlayingInBackground: Bool,
         isPiPActive: Binding<Bool>,
         pipToggleToken: Binding<Int>,
         onDoubleTapSeek: @escaping (Double) -> Void = { _ in },
@@ -43,6 +45,7 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
     ) {
         self.player = player
         self.autoStartPiP = autoStartPiP
+        self.keepsPlayingInBackground = keepsPlayingInBackground
         self._isPiPActive = isPiPActive
         self._pipToggleToken = pipToggleToken
         self.onDoubleTapSeek = onDoubleTapSeek
@@ -235,7 +238,7 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
             ) { [weak self] _ in
                 guard let self, let container = self.containerView else { return }
                 let pipActive = self.pipController?.isPictureInPictureActive ?? false
-                if !pipActive && !self.parent.autoStartPiP {
+                if !pipActive && !self.parent.autoStartPiP && self.parent.keepsPlayingInBackground {
                     // Detach player from layer so background audio continues uninterrupted
                     self.isDetachedForBackground = true
                     container.playerLayer.player = nil

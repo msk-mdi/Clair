@@ -85,6 +85,11 @@ public final class PlayerEngine {
     private var toastDismissTask: Task<Void, Never>?
     private var artworkImage: UIImage?
     private var playbackEndObserver: NSObjectProtocol?
+    private var systemObservers: [NSObjectProtocol] = []
+    /// When AVPlayer last paused without `pause()` being called, e.g. because a phone call came in.
+    private var systemPausedAt: Date?
+    private var resumesAfterInterruption = false
+    private var keepsPlayingInBackground = true
 
     public init(
         innerTube: InnerTubeClient = InnerTubeClient(),
@@ -102,6 +107,7 @@ public final class PlayerEngine {
         installPlaybackEndObserver()
         installTimeControlObserver()
         installFailedToEndObserver()
+        installSystemObservers()
         // Keep the stream's default audio and no subtitles: iOS would otherwise pick HLS tracks by device language.
         player.appliesMediaSelectionCriteriaAutomatically = false
     }
@@ -287,6 +293,7 @@ public final class PlayerEngine {
             skippedSegmentIDs = []
             seek(to: 0)
         }
+        activateAudioSession()
         player.defaultRate = playbackSpeed
         player.play()
         player.rate = playbackSpeed
@@ -298,6 +305,7 @@ public final class PlayerEngine {
     public func pause() {
         player.pause()
         wantsToPlay = false
+        resumesAfterInterruption = false
         isPlaying = false
         saveWatchHistory(force: true)
         updateNowPlayingInfo()
@@ -703,9 +711,14 @@ public final class PlayerEngine {
                 self.isBuffering = status == .waitingToPlayAtSpecifiedRate && self.player.currentItem != nil
                 // Picture in Picture and system interruptions pause AVPlayer without going through `pause()`.
                 if status == .paused, let item = self.player.currentItem, item.status == .readyToPlay {
+                    if self.wantsToPlay { self.systemPausedAt = Date() }
                     self.wantsToPlay = false
                     self.isPlaying = false
+                } else if status == .playing {
+                    self.wantsToPlay = true
+                    self.isPlaying = true
                 }
+                self.updateNowPlayingInfo()
             }
         }
     }
@@ -730,8 +743,53 @@ public final class PlayerEngine {
         DispatchQueue.global(qos: .userInitiated).async {
             let session = AVAudioSession.sharedInstance()
             try? session.setCategory(.playback, mode: .moviePlayback, options: [])
-            try? session.setActive(true)
         }
+    }
+
+    /// Only when playback starts: activating the session stops other apps' audio.
+    private func activateAudioSession() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }
+    }
+
+    public func setKeepsPlayingInBackground(_ enabled: Bool) {
+        keepsPlayingInBackground = enabled
+        // `.pauses` would also be a risk for Picture in Picture; `.automatic` pauses video without it.
+        player.audiovisualBackgroundPlaybackPolicy = enabled ? .continuesIfPossible : .automatic
+    }
+
+    private func installSystemObservers() {
+        let center = NotificationCenter.default
+        systemObservers.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
+                .flatMap(AVAudioSession.InterruptionType.init(rawValue:))
+            let options = AVAudioSession.InterruptionOptions(
+                rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            )
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if type == .began {
+                    // AVPlayer may have reported its pause just before this notification.
+                    let justPaused = self.systemPausedAt.map { Date().timeIntervalSince($0) < 2 } ?? false
+                    self.resumesAfterInterruption = self.wantsToPlay || justPaused
+                } else if type == .ended, self.resumesAfterInterruption {
+                    self.resumesAfterInterruption = false
+                    if options.contains(.shouldResume), self.player.currentItem != nil { self.play() }
+                }
+            }
+        })
+        systemObservers.append(center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                // iOS pauses videos by itself, but not files or streams with sound only.
+                guard let self, !self.keepsPlayingInBackground, self.activeQuality == .audioOnly, self.isPlaying else { return }
+                self.pause()
+            }
+        })
     }
 
     private func configureRemoteCommands() {
