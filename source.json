@@ -29,7 +29,7 @@
           "version": "1.3.1",
           "buildVersion": "8",
           "date": "2026-12-22T13:58:25Z",
-          "localizedDescription": "- Fix videos that don't start or turn black while playing\n- Download files at full speed and fix the audio length\n- Show the player controls on the first tap\n- Update source.json for v1.3.0",
+          "localizedDescription": "- Fix videos that don't start or turn black while playing\n- Download files at full speed and fix the audio length\n- Show the player controls on the first tap",
           "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.3.1/Clair.ipa",
           "size": 6216805,
           "minOSVersion": "17.0"
@@ -91,7 +91,7 @@
       ],
       "version": "1.3.1",
       "versionDate": "2026-12-22T13:58:25Z",
-      "versionDescription": "- Fix videos that don't start or turn black while playing\n- Download files at full speed and fix the audio length\n- Show the player controls on the first tap\n- Update source.json for v1.3.0",
+      "versionDescription": "- Fix videos that don't start or turn black while playing\n- Download files at full speed and fix the audio length\n- Show the player controls on the first tap",
       "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.3.1/Clair.ipa",
       "size": 6216805
     }
