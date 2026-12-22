@@ -42,6 +42,8 @@ public enum InnerTubeParsers {
         "attestation"
     ]
 
+    private static let unknownChannelName = "Unknown Channel"
+
     private static let chapterRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: #"(?m)^\s*(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s*[-–—:|]?\s+(.+?)\s*$"#
     )
@@ -100,7 +102,8 @@ public enum InnerTubeParsers {
         let lengthSeconds = Int(detailsDict["lengthSeconds"] as? String ?? "0") ?? 0
         let viewCount = Int(detailsDict["viewCount"] as? String ?? "")
         let description = detailsDict["shortDescription"] as? String ?? ""
-        let isLive = detailsDict["isLiveContent"] as? Bool ?? false
+        // Not `isLiveContent`: it stays true once a livestream has ended.
+        let isLive = detailsDict["isLive"] as? Bool ?? false
         let thumbnailURL = extractBestThumbnailURL(from: detailsDict["thumbnail"] as? [String: Any])
 
         // Deliberately ignore root["adPlacements"], root["playerAds"], root["adSlots"]
@@ -170,6 +173,7 @@ public enum InnerTubeParsers {
         let height = item["height"] as? Int
         let bitrate = item["bitrate"] as? Int
         let isAudio = mimeType.lowercased().hasPrefix("audio/")
+        let isDefaultAudio = (item["audioTrack"] as? [String: Any])?["audioIsDefault"] as? Bool
 
         return MediaStream(
             itag: itag,
@@ -178,7 +182,8 @@ public enum InnerTubeParsers {
             qualityLabel: qualityLabel,
             height: height,
             bitrate: bitrate,
-            isAudioOnly: isAudio
+            isAudioOnly: isAudio,
+            isDefaultAudio: isDefaultAudio
         )
     }
 
@@ -456,11 +461,34 @@ public enum InnerTubeParsers {
         }
 
         collectBrowseVideos(from: root, videos: &videos, continuation: &continuation)
+        if let channelHeader {
+            videos = videos.map { fillingChannel(of: $0, from: channelHeader) }
+        }
         return BrowsePage(
             videos: deduplicateVideos(videos),
             channelHeader: channelHeader,
             bannerURL: bannerURL,
             continuationToken: continuation
+        )
+    }
+
+    /// Channel pages leave the channel out of each video, so it comes from the page header.
+    private static func fillingChannel(of video: VideoSummary, from header: ChannelSummary) -> VideoSummary {
+        guard video.channelName == unknownChannelName,
+              video.channelId.isEmpty || video.channelId == header.id else { return video }
+        return VideoSummary(
+            id: video.id,
+            title: video.title,
+            channelId: header.id,
+            channelName: header.name,
+            channelAvatarURL: video.channelAvatarURL ?? header.avatarURL,
+            thumbnailURL: video.thumbnailURL,
+            durationSeconds: video.durationSeconds,
+            viewCountText: video.viewCountText,
+            publishedText: video.publishedText,
+            publishedDate: video.publishedDate,
+            isShort: video.isShort,
+            isLive: video.isLive
         )
     }
 
@@ -605,7 +633,7 @@ public enum InnerTubeParsers {
             ?? ((dict["longBylineText"] as? [String: Any])?["runs"] as? [[String: Any]])
             ?? ((dict["shortBylineText"] as? [String: Any])?["runs"] as? [[String: Any]])
             ?? ((dict["bylineText"] as? [String: Any])?["runs"] as? [[String: Any]])
-        let channelName = ownerRuns?.first?["text"] as? String ?? "Unknown Channel"
+        let channelName = ownerRuns?.first?["text"] as? String ?? unknownChannelName
         let channelId = (((ownerRuns?.first?["navigationEndpoint"] as? [String: Any])?["browseEndpoint"] as? [String: Any])?["browseId"] as? String) ?? ""
         let avatar = extractBestThumbnailURL(from: (((dict["channelThumbnailSupportedRenderers"] as? [String: Any])?["channelThumbnailWithLinkRenderer"] as? [String: Any])?["thumbnail"] as? [String: Any]))
         let thumbnail = extractBestThumbnailURL(from: dict["thumbnail"] as? [String: Any])
@@ -661,18 +689,27 @@ public enum InnerTubeParsers {
         let metadataVM = (dict["metadata"] as? [String: Any])?["lockupMetadataViewModel"] as? [String: Any]
         let title = ((metadataVM?["title"] as? [String: Any])?["content"] as? String) ?? "Untitled"
 
-        var channelName = "Unknown Channel"
+        var channelName = unknownChannelName
         var viewCountText: String?
         var publishedText: String?
         if let rows = ((metadataVM?["metadata"] as? [String: Any])?["contentMetadataViewModel"] as? [String: Any])?["metadataRows"] as? [[String: Any]] {
-            if let firstParts = rows.first?["metadataParts"] as? [[String: Any]],
-               let name = ((firstParts.first?["text"] as? [String: Any])?["content"] as? String) {
-                channelName = name
+            // Rows without text (badges) don't count.
+            var textRows = rows
+                .map { row in
+                    (row["metadataParts"] as? [[String: Any]] ?? [])
+                        .compactMap { ($0["text"] as? [String: Any])?["content"] as? String }
+                }
+                .filter { !$0.isEmpty }
+            // Usually [channel], [views, date]. Channel pages only have the second row.
+            if textRows.count > 1 || textRows.first.map(isViewsAndDateRow) == false {
+                channelName = textRows.removeFirst()[0]
             }
-            if rows.count > 1, let secondParts = rows[1]["metadataParts"] as? [[String: Any]] {
-                viewCountText = ((secondParts.first?["text"] as? [String: Any])?["content"] as? String)
-                if secondParts.count > 1 {
-                    publishedText = ((secondParts[1]["text"] as? [String: Any])?["content"] as? String)
+            if let stats = textRows.first {
+                if stats.count == 1, isPublishedText(stats[0]) {
+                    publishedText = stats[0]
+                } else {
+                    viewCountText = stats[0]
+                    publishedText = stats.count > 1 ? stats[1] : nil
                 }
             }
         }
@@ -718,6 +755,22 @@ public enum InnerTubeParsers {
             isShort: false,
             isLive: isLive
         )
+    }
+
+    /// Tells [views, date] from [channel]. Requests always ask for English (`hl=en`).
+    /// Livestreams have a single part: "8.3K watching", or "Streamed 13 years ago" once ended.
+    private static func isViewsAndDateRow(_ parts: [String]) -> Bool {
+        if parts.count > 1 { return true }
+        guard let text = parts.first else { return false }
+        return isPublishedText(text)
+            || text.range(of: #"^(no|[\d.,]+[KMB]?) (views?|watching|waiting)$"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    private static func isPublishedText(_ text: String) -> Bool {
+        text.range(
+            of: #"^((streamed|premiered) )?\d+ (second|minute|hour|day|week|month|year)s? ago$"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
     }
 
     private static func parseReelRenderer(_ dict: [String: Any]) -> VideoSummary? {

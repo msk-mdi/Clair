@@ -17,7 +17,7 @@ public enum TakeoutImporter {
         var channels: [ImportedChannel] = []
         var seen = Set<String>()
 
-        for (index, line) in lines.enumerated() {
+        for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
             let fields = parseCSVLine(trimmed)
@@ -26,13 +26,16 @@ public enum TakeoutImporter {
             let channelId = fields[0].trimmingCharacters(in: .whitespacesAndNewlines)
             let channelTitle = fields[2].trimmingCharacters(in: .whitespacesAndNewlines)
 
-            if index == 0 && channelId.lowercased().contains("channel") {
-                continue
-            }
-            guard !channelId.isEmpty, seen.insert(channelId).inserted else { continue }
+            // Also skips the header row, whose text depends on the account's language.
+            guard isChannelId(channelId), seen.insert(channelId).inserted else { continue }
             channels.append(ImportedChannel(id: channelId, name: channelTitle.isEmpty ? channelId : channelTitle))
         }
         return channels
+    }
+
+    /// `UC` followed by 22 URL-safe base64 characters.
+    private static func isChannelId(_ text: String) -> Bool {
+        text.range(of: "^UC[A-Za-z0-9_-]{22}$", options: .regularExpression) != nil
     }
 
     /// Parses OPML XML (`<outline xmlUrl="...channel_id=UC..." text="..."/>`).

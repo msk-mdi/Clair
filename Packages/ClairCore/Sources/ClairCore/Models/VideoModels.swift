@@ -83,6 +83,8 @@ public struct MediaStream: Sendable, Codable, Hashable {
     public let height: Int?
     public let bitrate: Int?
     public let isAudioOnly: Bool
+    /// False for dubbed tracks; nil when the video has a single audio track.
+    public let isDefaultAudio: Bool?
 
     public init(
         itag: Int,
@@ -91,7 +93,8 @@ public struct MediaStream: Sendable, Codable, Hashable {
         qualityLabel: String? = nil,
         height: Int? = nil,
         bitrate: Int? = nil,
-        isAudioOnly: Bool = false
+        isAudioOnly: Bool = false,
+        isDefaultAudio: Bool? = nil
     ) {
         self.itag = itag
         self.url = url
@@ -100,6 +103,7 @@ public struct MediaStream: Sendable, Codable, Hashable {
         self.height = height
         self.bitrate = bitrate
         self.isAudioOnly = isAudioOnly
+        self.isDefaultAudio = isDefaultAudio
     }
 }
 
@@ -136,7 +140,9 @@ public struct PlaybackStreams: Sendable, Codable, Hashable {
 
     public var bestAudioStream: MediaStream? {
         let m4a = adaptiveAudioFormats.filter { $0.mimeType.lowercased().contains("audio/mp4") }
-        let candidates = m4a.isEmpty ? adaptiveAudioFormats : m4a
+        let playable = m4a.isEmpty ? adaptiveAudioFormats : m4a
+        let original = playable.filter { $0.isDefaultAudio == true }
+        let candidates = original.isEmpty ? playable : original
         return candidates.max { ($0.bitrate ?? 0) < ($1.bitrate ?? 0) }
     }
 
