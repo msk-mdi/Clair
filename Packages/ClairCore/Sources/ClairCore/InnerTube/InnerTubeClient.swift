@@ -7,6 +7,7 @@ public actor InnerTubeClient {
     private let session: URLSession
     private let baseURL = "https://www.youtube.com/youtubei/v1"
     private var visitorData: String?
+    private var visitorDataTask: Task<String?, Never>?
 
     public init(session: URLSession = .shared) {
         self.session = session
@@ -21,6 +22,28 @@ public actor InnerTubeClient {
     public func fetchPlayer(videoId: String) async throws -> (VideoDetails, PlaybackStreams) {
         var lastError: Error = InnerTubeError.unplayable(status: "UNKNOWN", reason: "No playable stream found.")
         var unverifiedFallback: (VideoDetails, PlaybackStreams)?
+
+        // VISIONOS serves complete streams but only with visitorData. About one fresh
+        // visitorData in five is rejected for good (HTTP 400), so replace it several times in that case, else once.
+        attempts: for attempt in 0..<5 {
+            if attempt == 0 {
+                await ensureVisitorData()
+            } else {
+                await replaceVisitorData()
+            }
+            switch await attemptPlayer(videoId: videoId, profile: .visionOS) {
+            case .verified(let details, let streams):
+                return (details, streams)
+            case .unverified(let details, let streams):
+                unverifiedFallback = (details, streams)
+            case .failed(let error):
+                lastError = error
+                try Task.checkCancellation()
+                if case InnerTubeError.httpError(400) = error { continue attempts }
+            }
+            try Task.checkCancellation()
+            if attempt >= 1 { break }
+        }
 
         // ANDROID includes a fully readable progressive itag=18 in only ~half of its responses (seemingly at random).
         // Batch 2 concurrent ANDROID attempts at a time (up to 5 total) to cut median startup latency before falling back.
@@ -115,7 +138,7 @@ public actor InnerTubeClient {
 
             // Verify HLS manifest if present
             if let hls = rawStreams.hlsManifestURL,
-               await isStreamReachable(url: hls, userAgent: profile.userAgent) {
+               await isHLSPlayable(manifestURL: hls, userAgent: profile.userAgent) {
                 innerTubeLogger.notice("Selected \(profile.clientName, privacy: .public) HLS stream")
                 return .verified(details, rawStreams.with(hlsManifestURL: hls, userAgent: profile.userAgent))
             }
@@ -160,18 +183,21 @@ public actor InnerTubeClient {
     }
 
     private func isStreamReachable(url: URL, userAgent: String) async -> Bool {
-        var probeURL = url
-        let isManifest = url.absoluteString.contains(".m3u8") || url.absoluteString.contains("manifest.googlevideo.com")
-        if !isManifest, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-            // Probe exactly like YouTubeResourceLoader fetches: `&range=` query parameter, not the Range header.
-            // Probe mid-file: URLs lacking a PO token serve the first ~minute of media, then return 403.
-            var items = (components.queryItems ?? []).filter { $0.name != "range" }
-            let clen = items.first(where: { $0.name == "clen" })?.value.flatMap { Int64($0) } ?? 0
-            let start = clen > 131_072 ? clen / 2 : 0
-            items.append(URLQueryItem(name: "range", value: "\(start)-\(start + 4_095)"))
-            components.queryItems = items
-            probeURL = components.url ?? url
+        // Probe exactly like YouTubeResourceLoader fetches: `&range=` query parameter, not the Range header.
+        // Probe near the end: URLs lacking a PO token serve the first ~minute of media, then return 403.
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        var items = (components.queryItems ?? []).filter { $0.name != "range" }
+        var length = items.first(where: { $0.name == "clen" })?.value.flatMap { Int64($0) }
+        if length == nil {
+            length = await contentLength(url: url, userAgent: userAgent)
         }
+        // Without a length only the start could be probed, and that passes even for URLs that are cut off.
+        guard let length, length > 0 else { return false }
+        let start = length > 131_072 ? length / 100 * 95 : 0
+        items.append(URLQueryItem(name: "range", value: "\(start)-\(start + 4_095)"))
+        components.queryItems = items
+        guard let probeURL = components.url else { return false }
+
         var request = URLRequest(url: probeURL)
         request.httpMethod = "GET"
         request.timeoutInterval = 6
@@ -190,6 +216,43 @@ public actor InnerTubeClient {
         } catch {
             return false
         }
+    }
+
+    private func contentLength(url: URL, userAgent: String) async -> Int64? {
+        var request = URLRequest(url: url)
+        request.httpMethod = "HEAD"
+        request.timeoutInterval = 6
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        guard let (_, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              http.expectedContentLength > 0 else { return nil }
+        return http.expectedContentLength
+    }
+
+    /// Follows master playlist → variant → last segment. A readable manifest alone proves nothing:
+    /// without a PO token some clients get a manifest whose segments return 403.
+    private func isHLSPlayable(manifestURL: URL, userAgent: String) async -> Bool {
+        func playlistEntries(_ url: URL) async -> [URL] {
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 6
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            guard let (data, response) = try? await session.data(for: request),
+                  let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode) else { return [] }
+            return InnerTubeParsers.hlsPlaylistURLs(in: String(decoding: data, as: UTF8.self), relativeTo: url)
+        }
+
+        guard let variant = await playlistEntries(manifestURL).first,
+              let segment = await playlistEntries(variant).last else { return false }
+        var request = URLRequest(url: segment)
+        request.timeoutInterval = 6
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        // Only the status matters: stop before downloading the segment.
+        guard let (bytes, response) = try? await session.bytes(for: request) else { return false }
+        bytes.task.cancel()
+        guard let http = response as? HTTPURLResponse else { return false }
+        return (200...299).contains(http.statusCode)
     }
 
     public func fetchNext(videoId: String) async throws -> NextMetadata {
@@ -324,6 +387,30 @@ public actor InnerTubeClient {
             throw InnerTubeError.httpError(http.statusCode)
         }
         return data
+    }
+
+    private func ensureVisitorData() async {
+        guard visitorData == nil else { return }
+        let task = visitorDataTask ?? Task { await self.requestVisitorData() }
+        visitorDataTask = task
+        let fresh = await task.value
+        visitorDataTask = nil
+        if visitorData == nil { visitorData = fresh }
+    }
+
+    private func replaceVisitorData() async {
+        if let fresh = await requestVisitorData() { visitorData = fresh }
+    }
+
+    private func requestVisitorData() async -> String? {
+        let profile = InnerTubeClientProfile.web
+        guard let data = try? await post(
+            endpoint: "visitor_id",
+            body: ["context": profile.contextDictionary()],
+            profile: profile,
+            includeVisitorData: false
+        ), let root = try? InnerTubeParsers.parseJSONRoot(from: data) else { return nil }
+        return InnerTubeParsers.extractVisitorData(from: root)
     }
 
     private func captureVisitorData(from root: [String: Any]) {

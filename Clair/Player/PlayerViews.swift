@@ -447,6 +447,14 @@ public struct VideoDetailView: View {
                 .opacity(Double(max(0, 1 - collapse * 4)))
                 .allowsHitTesting(collapse == 0)
 
+                if !showControls, engine.isLoading || engine.isBuffering {
+                    ProgressView()
+                        .tint(.white)
+                        .scaleEffect(1.4)
+                        .opacity(Double(max(0, 1 - collapse * 4)))
+                        .allowsHitTesting(false)
+                }
+
                 if let seekFeedback {
                     SeekFeedbackOverlay(feedback: seekFeedback)
                         .ignoresSafeArea(edges: isFullscreen ? .all : [])

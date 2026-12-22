@@ -55,7 +55,20 @@ public struct InnerTubeClientProfile: Sendable {
         osVersion: "18.3.2.22D82"
     )
 
-    /// Primary: its progressive itag=18 URLs stay readable past the first minute without a GVS PO token
+    /// Primary: its HLS and adaptive URLs stay readable to the end without a GVS PO token.
+    /// Requires visitorData: without it YouTube answers "Sign in to confirm you're not a bot" or HTTP 400.
+    public static let visionOS = InnerTubeClientProfile(
+        clientName: "VISIONOS",
+        clientVersion: "0.1",
+        clientHeaderID: "101",
+        userAgent: "com.google.visionos.youtube/0.1",
+        deviceMake: "Apple",
+        deviceModel: "RealityDevice14,1",
+        osName: "visionOS",
+        osVersion: "26.4.1"
+    )
+
+    /// Fallback: for some videos its progressive itag=18 URLs stay readable past the first minute without a GVS PO token
     /// (ANDROID_VR / IOS adaptive and progressive URLs now 403 beyond roughly the first minute of media).
     public static let android = InnerTubeClientProfile(
         clientName: "ANDROID",

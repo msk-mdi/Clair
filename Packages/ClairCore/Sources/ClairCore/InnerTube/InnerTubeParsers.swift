@@ -62,6 +62,15 @@ public enum InnerTubeParsers {
         return vd
     }
 
+    /// The URI lines (variants or segments) of an HLS playlist, in order.
+    static func hlsPlaylistURLs(in playlist: String, relativeTo base: URL) -> [URL] {
+        playlist.split(whereSeparator: \.isNewline).compactMap { line in
+            let line = line.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty, !line.hasPrefix("#") else { return nil }
+            return URL(string: line, relativeTo: base)?.absoluteURL
+        }
+    }
+
     // MARK: - /player
 
     public static func parsePlayer(data: Data) throws -> (VideoDetails, PlaybackStreams) {

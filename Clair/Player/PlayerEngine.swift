@@ -29,6 +29,8 @@ public final class PlayerEngine {
     public var currentChapter: VideoChapter?
     public var isPlaying: Bool = false
     public var isLoading: Bool = false
+    /// True while playback is wanted but AVPlayer is still waiting for data.
+    public var isBuffering: Bool = false
     /// True while `/next` (related videos, chapters, comments token) is still on its way for `currentVideo`.
     public var isLoadingNext: Bool = false
     public var isPlayingOffline: Bool = false
@@ -56,6 +58,18 @@ public final class PlayerEngine {
 
     private var timeObserver: Any?
     private var statusObservation: NSKeyValueObservation?
+    private var timeControlObservation: NSKeyValueObservation?
+    private var failedToEndObserver: NSObjectProtocol?
+    private var stallMonitorTask: Task<Void, Never>?
+    /// The user's intent, as opposed to `isPlaying`, which follows what AVPlayer is doing.
+    private var wantsToPlay = false
+    /// Recoveries since playback last ran well, so a dead stream ends in an error instead of a loop.
+    private var recoveryAttempts = 0
+    private var recoveringGeneration: Int?
+    /// Earliest known position (0...1 of the file) the current streams could not deliver.
+    private var unreadableFrom: Double?
+    private static let maxRecoveryAttempts = 3
+    private static let stallTimeout = 15
     private var resourceLoaders: [YouTubeResourceLoader] = []
     private var playbackGeneration: Int = 0
     private var playbackSetupTask: Task<Void, Never>?
@@ -82,6 +96,10 @@ public final class PlayerEngine {
         configureRemoteCommands()
         installTimeObserver()
         installPlaybackEndObserver()
+        installTimeControlObserver()
+        installFailedToEndObserver()
+        // Keep the stream's default audio and no subtitles: iOS would otherwise pick HLS tracks by device language.
+        player.appliesMediaSelectionCriteriaAutomatically = false
     }
 
     private func updateCurrentChapter(at time: Double) {
@@ -253,19 +271,28 @@ public final class PlayerEngine {
         player.defaultRate = playbackSpeed
         player.play()
         player.rate = playbackSpeed
+        wantsToPlay = true
         isPlaying = true
         updateNowPlayingInfo()
     }
 
     public func pause() {
         player.pause()
+        wantsToPlay = false
         isPlaying = false
         saveWatchHistory(force: true)
         updateNowPlayingInfo()
     }
 
     public func togglePlayPause() {
-        if isPlaying { pause() } else { play() }
+        if errorMessage != nil, !isPlayingOffline, let videoId = currentVideo?.id {
+            // The current item is dead: playing it again would do nothing.
+            load(videoId: videoId)
+        } else if isPlaying {
+            pause()
+        } else {
+            play()
+        }
     }
 
     public func seek(to seconds: Double) {
@@ -325,6 +352,9 @@ public final class PlayerEngine {
         artworkImage = nil
         lastHistorySaveTime = 0
         cachedHistoryEntry = nil
+        wantsToPlay = false
+        isBuffering = false
+        recoveryAttempts = 0
     }
 
     /// One way of feeding a video to AVPlayer, tried in order until one reaches `readyToPlay`.
@@ -352,17 +382,23 @@ public final class PlayerEngine {
         if let video = streams.adaptiveMP4VideoStream(maxHeight: quality.maxHeight), let audioURL {
             videoCandidates.append(.merged(video: video.url, audio: audioURL))
         }
-        for url in streams.playableVideoURLs where url != streams.hlsManifestURL {
+        // The video-only file is silent: use it alone only when there is no audio to merge with it.
+        let videoOnlyURL = audioURL == nil ? nil : streams.bestAdaptiveMP4VideoStream?.url
+        for url in streams.playableVideoURLs where url != streams.hlsManifestURL && url != videoOnlyURL {
             videoCandidates.append(.single(url, isAudioOnly: false))
         }
         let audioCandidates: [PlaybackCandidate] = audioURL.map { [.single($0, isAudioOnly: true)] } ?? []
-        return quality == .audioOnly ? audioCandidates + videoCandidates : videoCandidates + audioCandidates
+        // Never fall back from video to audio-only: it looks like a black, broken video.
+        return quality == .audioOnly ? audioCandidates + videoCandidates : videoCandidates
     }
 
     private func cancelPendingPlaybackSetup() {
         playbackGeneration += 1
         playbackSetupTask?.cancel()
         playbackSetupTask = nil
+        stallMonitorTask?.cancel()
+        stallMonitorTask = nil
+        unreadableFrom = nil
         statusObservation?.invalidate()
         statusObservation = nil
         resourceLoaders.forEach { $0.cancelAll() }
@@ -387,6 +423,8 @@ public final class PlayerEngine {
 
         cancelPendingPlaybackSetup()
         let generation = playbackGeneration
+        wantsToPlay = autoPlay
+        startStallMonitor(generation: generation)
 
         let tryNext: () -> Void = { [weak self] in
             guard let self, self.playbackGeneration == generation else { return }
@@ -394,7 +432,7 @@ public final class PlayerEngine {
                 streams: streams,
                 quality: quality,
                 seekTo: self.currentTime > 1 ? self.currentTime : seekTo,
-                autoPlay: autoPlay,
+                autoPlay: self.wantsToPlay,
                 candidateIndex: candidateIndex + 1
             )
         }
@@ -403,14 +441,18 @@ public final class PlayerEngine {
             guard let self, self.playbackGeneration == generation else { return }
             item.audioTimePitchAlgorithm = .timeDomain
             if case .hls = candidate, quality != .auto, quality != .audioOnly {
-                item.preferredPeakBitRate = quality.peakBitRate
+                // A square box: vertical videos count their quality on the width.
+                if let height = quality.maxHeight {
+                    let longSide = CGFloat(height) * 16 / 9
+                    item.preferredMaximumResolution = CGSize(width: longSide, height: longSide)
+                }
             }
             self.observePlayerItemStatus(item, generation: generation, isLastCandidate: candidateIndex + 1 >= candidates.count, onFailure: tryNext)
             self.player.replaceCurrentItem(with: item)
             if let seekTo, seekTo > 1 {
                 self.player.seek(to: CMTime(seconds: seekTo, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
             }
-            if autoPlay {
+            if self.wantsToPlay {
                 self.play()
             }
         }
@@ -440,7 +482,13 @@ public final class PlayerEngine {
     /// Builds an AVAsset for one stream. Non-HLS googlevideo URLs go through YouTubeResourceLoader (chunked `&range=` reads).
     private func makeAsset(url: URL, isHLS: Bool, isAudioOnly: Bool, userAgent: String?) -> AVURLAsset {
         if !isHLS, let proxied = YouTubeResourceLoader.proxiedURL(for: url) {
-            let loader = YouTubeResourceLoader(originalURL: url, userAgent: userAgent, isAudioOnly: isAudioOnly)
+            let generation = playbackGeneration
+            let loader = YouTubeResourceLoader(originalURL: url, userAgent: userAgent, isAudioOnly: isAudioOnly) { [weak self] position in
+                Task { @MainActor [weak self] in
+                    guard let self, self.playbackGeneration == generation else { return }
+                    self.unreadableFrom = min(self.unreadableFrom ?? 1, position)
+                }
+            }
             resourceLoaders.append(loader)
             let asset = AVURLAsset(url: proxied)
             asset.resourceLoader.setDelegate(loader, queue: resourceLoaderQueue)
@@ -482,6 +530,7 @@ public final class PlayerEngine {
         onFailure: @escaping () -> Void
     ) {
         statusObservation?.invalidate()
+        var wasReady = false
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             Task { @MainActor [weak self] in
                 guard let self, self.playbackGeneration == generation else { return }
@@ -490,16 +539,147 @@ public final class PlayerEngine {
                     let logComment = observedItem.errorLog()?.events.last?.errorComment ?? ""
                     let logStatus = observedItem.errorLog()?.events.last?.errorStatusCode ?? 0
                     playerLogger.error("AVPlayerItem failed: \(errDesc, privacy: .public) status=\(logStatus) comment=\(logComment, privacy: .public)")
-                    if isLastCandidate {
-                        self.errorMessage = errDesc
-                        self.isPlaying = false
+                    if wasReady || isLastCandidate {
+                        // Broke mid-video, or nothing left to try: these URLs are dead, so ask for new ones.
+                        self.recoverPlayback(reason: errDesc)
                     } else {
                         onFailure()
                     }
                 } else if observedItem.status == .readyToPlay {
                     playerLogger.notice("AVPlayerItem readyToPlay")
+                    wasReady = true
                     self.errorMessage = nil
                 }
+            }
+        }
+    }
+
+    // MARK: - Recovery
+
+    /// Fetches new stream URLs and resumes at the current position.
+    private func recoverPlayback(reason: String) {
+        guard let videoId = currentVideo?.id, !videoId.isEmpty else { return }
+        let generation = playbackGeneration
+        guard recoveringGeneration != generation else { return }
+        guard !isPlayingOffline, recoveryAttempts < Self.maxRecoveryAttempts else {
+            failPlayback(message: reason)
+            return
+        }
+        recoveryAttempts += 1
+        recoveringGeneration = generation
+        playerLogger.notice("Recovering playback (attempt \(self.recoveryAttempts)): \(reason, privacy: .public)")
+
+        Task { [weak self] in
+            guard let self else { return }
+            let result: Result<PlaybackStreams, Error>
+            do {
+                result = .success(try await self.innerTube.fetchPlayer(videoId: videoId).1)
+            } catch {
+                result = .failure(error)
+            }
+            // Another video, quality change or stop happened meanwhile.
+            guard self.playbackGeneration == generation else { return }
+            self.recoveringGeneration = nil
+
+            switch result {
+            case .success(let streams):
+                self.currentStreams = streams
+                let isLiveStream = self.player.currentItem?.duration.isIndefinite ?? false
+                self.startPlayback(
+                    streams: streams,
+                    quality: self.activeQuality,
+                    seekTo: isLiveStream ? nil : self.currentTime,
+                    autoPlay: self.wantsToPlay
+                )
+            case .failure(let error):
+                // While the item is only stalled (e.g. no network), leave it: AVPlayer resumes by itself,
+                // and the stall monitor asks again.
+                if self.player.currentItem == nil || self.player.currentItem?.status == .failed {
+                    self.failPlayback(message: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func failPlayback(message: String) {
+        cancelPendingPlaybackSetup()
+        player.pause()
+        wantsToPlay = false
+        isPlaying = false
+        isBuffering = false
+        errorMessage = message
+    }
+
+    /// Ticks every second. Counts ticks instead of comparing dates, so time spent suspended is not a stall.
+    private func startStallMonitor(generation: Int) {
+        stallMonitorTask = Task { [weak self] in
+            var stalledTicks = 0
+            var healthyTicks = 0
+            var lastTime = -1.0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self, self.playbackGeneration == generation else { return }
+                let time = self.player.currentTime().seconds
+                let isStalled = self.wantsToPlay
+                    && (self.player.currentItem == nil || self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
+                    && time == lastTime
+                lastTime = time
+                if self.wantsToPlay, self.isNearUnreadablePart(at: time) {
+                    self.recoverPlayback(reason: "The video stopped loading.")
+                    continue
+                }
+                if isStalled {
+                    healthyTicks = 0
+                    stalledTicks += 1
+                    if stalledTicks >= Self.stallTimeout {
+                        stalledTicks = 0
+                        self.recoverPlayback(reason: "The video stopped loading.")
+                    }
+                } else {
+                    stalledTicks = 0
+                    if self.player.timeControlStatus == .playing {
+                        healthyTicks += 1
+                        if healthyTicks >= 30 { self.recoveryAttempts = 0 }
+                    }
+                }
+            }
+        }
+    }
+
+    /// AVPlayer reads far ahead, so a failed chunk only matters once the playhead gets close. File position maps
+    /// to time only roughly (variable bitrate), hence the margin.
+    private func isNearUnreadablePart(at time: Double) -> Bool {
+        guard let unreadableFrom, duration > 0, time.isFinite else { return false }
+        return time >= unreadableFrom * duration - max(10, duration * 0.05)
+    }
+
+    private func installTimeControlObserver() {
+        timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let status = self.player.timeControlStatus
+                self.isBuffering = status == .waitingToPlayAtSpecifiedRate && self.player.currentItem != nil
+                // Picture in Picture and system interruptions pause AVPlayer without going through `pause()`.
+                if status == .paused, let item = self.player.currentItem, item.status == .readyToPlay {
+                    self.wantsToPlay = false
+                    self.isPlaying = false
+                }
+            }
+        }
+    }
+
+    private func installFailedToEndObserver() {
+        failedToEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let item = note.object as? AVPlayerItem
+            let reason = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
+            Task { @MainActor [weak self] in
+                guard let self, let item, item === self.player.currentItem else { return }
+                self.wantsToPlay = true
+                self.recoverPlayback(reason: reason ?? "The video stopped loading.")
             }
         }
     }
@@ -559,7 +739,8 @@ public final class PlayerEngine {
                 if abs(self.currentTime - secs) >= 0.05 {
                     self.currentTime = secs
                 }
-                let playingNow = self.player.timeControlStatus == .playing
+                // Waiting for data still counts as playing, so the button stays on "pause".
+                let playingNow = self.player.timeControlStatus != .paused
                 if self.isPlaying != playingNow {
                     self.isPlaying = playingNow
                 }

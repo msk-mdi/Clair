@@ -26,20 +26,6 @@ public enum VideoQualityPreference: String, CaseIterable, Identifiable, Codable,
         case .p360: return 360
         }
     }
-
-    /// Approximate peak bitrate cap in bits/sec for AVPlayerItem.preferredPeakBitRate.
-    public var peakBitRate: Double {
-        switch self {
-        case .auto: return 0
-        case .p2160: return 20_000_000
-        case .p1440: return 12_000_000
-        case .p1080: return 6_500_000
-        case .p720: return 3_200_000
-        case .p480: return 1_500_000
-        case .p360: return 800_000
-        case .audioOnly: return 192_000
-        }
-    }
 }
 
 @MainActor

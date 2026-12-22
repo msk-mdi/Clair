@@ -26,14 +26,19 @@ public final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegat
     private let initialChunkSize: Int64 = 512 * 1024 // 512 KB fast-start first chunk
     private let chunkSize: Int64 = 2 * 1024 * 1024 // 2 MB steady-state chunk
 
+    /// Called with the position (0...1 of the file) of a chunk that could not be loaded. AVPlayer does not report
+    /// this for a composition: it keeps "playing" with a black or frozen picture.
+    private let onChunkFailure: (@Sendable (Double) -> Void)?
+
     private let lock = NSLock()
     private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var cachedContentLength: Int64?
     private var inFlightHeadTask: Task<Int64?, Never>?
 
-    public init(originalURL: URL, userAgent: String?, isAudioOnly: Bool = false) {
+    public init(originalURL: URL, userAgent: String?, isAudioOnly: Bool = false, onChunkFailure: (@Sendable (Double) -> Void)? = nil) {
         self.originalURL = originalURL
         self.userAgent = userAgent
+        self.onChunkFailure = onChunkFailure
         self.contentUTI = isAudioOnly ? UTType.mpeg4Audio.identifier : UTType.mpeg4Movie.identifier
         self.session = Self.streamingSession
         let components = URLComponents(url: originalURL, resolvingAgainstBaseURL: false)
@@ -169,8 +174,9 @@ public final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegat
                 if let total = totalLength ?? getCachedContentLength(), currentOffset >= total {
                     break
                 }
-                if Int64(data.count) < (chunkEnd - (currentOffset - Int64(data.count)) + 1) {
-                    // Server returned fewer bytes than requested (EOF)
+                if targetEnd == nil, Int64(data.count) < activeChunkSize {
+                    // Unknown length: a short reply is the only sign of EOF. Otherwise keep reading, since
+                    // finishing a request early leaves AVPlayer without the bytes it asked for.
                     break
                 }
             }
@@ -181,6 +187,9 @@ public final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         } catch {
             if !Task.isCancelled && !loadingRequest.isCancelled {
                 loaderLogger.error("Data chunk request failed at offset \(currentOffset): \(error.localizedDescription, privacy: .public)")
+                if let total = getCachedContentLength(), total > 0 {
+                    onChunkFailure?(Double(currentOffset) / Double(total))
+                }
                 loadingRequest.finishLoading(with: error)
             }
         }
@@ -205,10 +214,7 @@ public final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegat
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         }
 
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw URLError(.badServerResponse)
-        }
+        let (data, http) = try await dataWithRetry(for: request)
         guard (200...299).contains(http.statusCode) else {
             loaderLogger.error("googlevideo chunk HTTP \(http.statusCode) for range=\(start)-\(end)")
             throw NSError(
@@ -226,6 +232,24 @@ public final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         }
         if let totalLength { setCachedContentLength(totalLength) }
         return (data, totalLength)
+    }
+
+    /// A failed chunk makes the whole AVPlayerItem fail, so brief network and server errors are retried first.
+    private func dataWithRetry(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let maxAttempts = 3
+        var attempt = 1
+        while true {
+            do {
+                let (data, response) = try await session.data(for: request)
+                guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+                guard http.statusCode >= 500 || http.statusCode == 429, attempt < maxAttempts else { return (data, http) }
+            } catch {
+                guard !Task.isCancelled, error is URLError, attempt < maxAttempts else { throw error }
+                loaderLogger.notice("Retrying chunk after: \(error.localizedDescription, privacy: .public)")
+            }
+            try await Task.sleep(for: .milliseconds(500 * attempt))
+            attempt += 1
+        }
     }
 
     private func fetchTotalLengthViaHEAD() async -> Int64? {

@@ -20,7 +20,7 @@ ytb-noads-ios/
 │   ├── Sources/ClairCore/
 │   │   ├── Models/VideoModels.swift    # Sendable/Codable models, stream selection, formatters
 │   │   ├── InnerTube/
-│   │   │   ├── InnerTubeClientProfile.swift  # ANDROID_VR, IOS, TVHTML5, WEB client configs
+│   │   │   ├── InnerTubeClientProfile.swift  # VISIONOS, ANDROID, ANDROID_VR, IOS, TVHTML5, WEB client configs
 │   │   │   ├── InnerTubeClient.swift         # /player, /next, /search, /browse + visitorData + fallbacks
 │   │   │   └── InnerTubeParsers.swift        # Ad stripping, Shorts tagging, lockupViewModel, chapters
 │   │   ├── Sync/
@@ -30,7 +30,8 @@ ytb-noads-ios/
 │   │       ├── ChannelRSSClient.swift        # Concurrent Atom XML subscription feed aggregator
 │   │       ├── SponsorBlockClient.swift      # CryptoKit SHA-256 4-char prefix lookup
 │   │       ├── ReturnDislikeClient.swift     # Return YouTube Dislike API client
-│   │       └── TakeoutImporter.swift         # Google Takeout CSV + OPML import/export
+│   │       ├── StreamChunks.swift            # Splits file downloads into full-speed `&range=` chunks
+│       └── TakeoutImporter.swift         # Google Takeout CSV + OPML import/export
 │   └── Tests/ClairCoreTests/ClairCoreTests.swift
 └── Clair/                              # iOS App Target (SwiftUI + AVFoundation + SwiftData)
     ├── Assets.xcassets                 # AppIcon (Light/Dark/Tinted) & AccentColor
@@ -103,9 +104,13 @@ Do **not** regress these hard-won YouTube InnerTube and `AVPlayer` fixes:
    - **Solution**: Non-HLS streams are routed through `YouTubeResourceLoader` (`AVAssetResourceLoaderDelegate` with custom scheme `clair-stream://`), which fetches 2 MB chunks via the **`&range=start-end`** URL query parameter, reads total size from the `clen` query parameter, and attaches the exact InnerTube client `User-Agent`.
 
 2. **InnerTube `/player` Client Profiles**:
-   - Order: `ANDROID` → `ANDROID_VR` → `TVHTML5_SIMPLY_EMBEDDED_PLAYER` → `IOS`.
-   - **PO-token cutoff (Dec 2026)**: googlevideo URLs without a GVS PO token serve only the first ~minute of media, then return `HTTP 403`. The first chunk succeeding proves nothing: that cutoff gave a black, frozen player. `ANDROID` progressive `itag=18` still loads end to end, and so does its adaptive stream for some videos. Two caveats. `ANDROID` includes itag 18 in only about half its responses, at random, so `fetchPlayer` tries it 5 times. It also drops itag 18 whenever visitorData is sent, so `ANDROID` `/player` requests carry no visitorData and no cookies (`sendsVisitorDataToPlayer: false`). Its itag 18 URL sometimes lacks `clen`. `&range=` replies carry no `Content-Range` total, so `YouTubeResourceLoader` gets the file size with a `HEAD` request; without it, AVPlayer fails with "Cannot Open". `fetchPlayer` therefore probes **mid-file** (`&range=` at `clen/2`), and when only progressive passes it drops the adaptive formats.
+   - Order: `VISIONOS` → `ANDROID` → `ANDROID_VR` → `TVHTML5_SIMPLY_EMBEDDED_PLAYER` → `IOS`.
+   - `VISIONOS` serves HLS and adaptive streams that read to the end without a PO token. It **requires** visitorData (otherwise "Sign in to confirm you're not a bot" or HTTP 400), so `fetchPlayer` gets one from `/visitor_id` first and replaces it if the request fails. About 1 in 5 fresh tokens is a permanent dud (HTTP 400 every time), hence up to 5 tries.
+   - **PO-token cutoff (Dec 2026)**: googlevideo URLs without a GVS PO token serve only the first ~minute of media, then return `HTTP 403`. The first chunk succeeding proves nothing: that cutoff gave a black, frozen player. `ANDROID` progressive `itag=18` still loads end to end, and so does its adaptive stream for some videos. Two caveats. `ANDROID` includes itag 18 in only about half its responses, at random, so `fetchPlayer` tries it 5 times. It also drops itag 18 whenever visitorData is sent, so `ANDROID` `/player` requests carry no visitorData and no cookies (`sendsVisitorDataToPlayer: false`). Its itag 18 URL sometimes lacks `clen`. `&range=` replies carry no `Content-Range` total, so `YouTubeResourceLoader` gets the file size with a `HEAD` request; without it, AVPlayer fails with "Cannot Open". `fetchPlayer` therefore probes **near the end** (`&range=` at 95% of the size, from `clen` or a `HEAD` request) and, for HLS, the last segment of a variant. When only progressive passes, it drops the adaptive formats.
    - Adaptive (video-only H.264 + M4A) plays as an `AVMutableComposition` of two resource-loader-backed assets (`PlayerEngine.makeMergedComposition`).
+   - A composition **hides loading errors**: after a 403 the item never fails, `timeControlStatus` stays `.playing` and the clock advances over a black or frozen picture. So `YouTubeResourceLoader` reports failed chunks through `onChunkFailure`, and `PlayerEngine` fetches new streams before the playhead gets there. Stalls over 15 s and failed items recover the same way, 3 times at most before showing an error.
+   - **Download throttling**: a plain GET, or a single range well over 10 MB, runs at ~32 KB/s. `DownloadManager` therefore fetches files as 10 MB `&range=` chunks (`StreamChunks`) and joins them. YouTube's M4A files also declare twice their real duration, so audio downloads are re-wrapped (`repairDuration`).
+   - Never fall back from video to audio-only: it looks like a black screen.
    - `ANDROID_VR` **requires** `"androidSdkVersion": 32` in `context.client`; omitting it causes YouTube to return an unplayable response.
    - Do **not** send `Origin` / `Referer` headers on native (`IOS`, `ANDROID_VR`) client requests — only on `WEB` clients.
    - `IOS` HLS streams often return `403` without a GVS Proof-of-Origin (PO) token.
