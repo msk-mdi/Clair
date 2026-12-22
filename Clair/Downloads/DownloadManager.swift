@@ -1,7 +1,10 @@
 import Foundation
 import SwiftData
 import AVFoundation
+import OSLog
 import ClairCore
+
+private let downloadLogger = Logger(subsystem: "com.clair.Clair", category: "Downloads")
 
 public struct ActiveDownloadProgress: Identifiable, Sendable {
     public var id: String { videoId }
@@ -19,6 +22,7 @@ public final class DownloadManager: NSObject {
     private var hlsSession: AVAssetDownloadURLSession!
     private var activeTasks: [String: URLSessionTask] = [:]
     private var pendingMeta: [String: PendingMetadata] = [:]
+    private var fileDownloads: [String: FileDownload] = [:]
     private let progressLock = NSLock()
     private nonisolated(unsafe) var lastReportedProgress: [String: Double] = [:]
 
@@ -29,10 +33,51 @@ public final class DownloadManager: NSObject {
         let modelContext: ModelContext
     }
 
+    /// A file downloaded as several `&range=` chunks, joined once all have arrived.
+    @MainActor
+    private final class FileDownload {
+        let id = UUID().uuidString
+        let chunks: [StreamChunks.Chunk]
+        let userAgent: String?
+        let totalLength: Int64
+        var tasks: [Int: URLSessionTask] = [:]
+        var parts: [Int: URL] = [:]
+        var receivedBytes: [Int64]
+        var retries = 0
+
+        init(chunks: [StreamChunks.Chunk], userAgent: String?) {
+            self.chunks = chunks
+            self.userAgent = userAgent
+            self.totalLength = chunks.reduce(0) { $0 + $1.length }
+            self.receivedBytes = Array(repeating: 0, count: chunks.count)
+        }
+    }
+
+    /// Stored in `taskDescription` of chunk tasks. HLS tasks only carry the video ID there.
+    private struct ChunkReference: Sendable {
+        let videoId: String
+        let downloadId: String
+        let index: Int
+
+        init(videoId: String, downloadId: String, index: Int) {
+            self.videoId = videoId
+            self.downloadId = downloadId
+            self.index = index
+        }
+
+        init?(_ description: String?) {
+            guard let fields = description?.split(separator: "|"), fields.count == 3, let index = Int(fields[2]) else { return nil }
+            self.init(videoId: String(fields[0]), downloadId: String(fields[1]), index: index)
+        }
+
+        var description: String { "\(videoId)|\(downloadId)|\(index)" }
+    }
+
     public override init() {
         super.init()
         let fileConfig = URLSessionConfiguration.background(withIdentifier: "com.clair.downloads.file")
         fileConfig.isDiscretionary = false
+        fileConfig.httpMaximumConnectionsPerHost = 4
         fileConfig.sessionSendsLaunchEvents = true
         self.urlSession = URLSession(configuration: fileConfig, delegate: self, delegateQueue: nil)
 
@@ -53,10 +98,7 @@ public final class DownloadManager: NSObject {
         if kind == .audio, let audioStream = streams.bestAudioStream {
             activeDownloads[video.id] = ActiveDownloadProgress(videoId: video.id, title: video.title, progress: 0)
             pendingMeta[video.id] = PendingMetadata(video: video, kind: .audio, qualityLabel: "Audio (M4A)", modelContext: modelContext)
-            let task = urlSession.downloadTask(with: audioStream.url)
-            task.taskDescription = video.id
-            activeTasks[video.id] = task
-            task.resume()
+            startFileDownload(videoId: video.id, url: audioStream.url, userAgent: streams.userAgent)
             return
         }
 
@@ -81,14 +123,120 @@ public final class DownloadManager: NSObject {
         if let progressive = streams.bestProgressiveStream {
             activeDownloads[video.id] = ActiveDownloadProgress(videoId: video.id, title: video.title, progress: 0)
             pendingMeta[video.id] = PendingMetadata(video: video, kind: .video, qualityLabel: progressive.qualityLabel ?? "MP4", modelContext: modelContext)
-            let task = urlSession.downloadTask(with: progressive.url)
-            task.taskDescription = video.id
-            activeTasks[video.id] = task
-            task.resume()
+            startFileDownload(videoId: video.id, url: progressive.url, userAgent: streams.userAgent)
         }
     }
 
+    private func startFileDownload(videoId: String, url: URL, userAgent: String?) {
+        Task {
+            let length = await StreamChunks.totalLength(of: url, userAgent: userAgent)
+            // Cancelled, or already restarted, while the size was being fetched.
+            guard activeDownloads[videoId] != nil, fileDownloads[videoId] == nil else { return }
+            let chunks = StreamChunks.chunks(for: url, totalLength: length ?? 0)
+            guard !chunks.isEmpty else {
+                downloadLogger.error("Could not determine the size of the file to download")
+                cancelDownload(videoId: videoId)
+                return
+            }
+            let download = FileDownload(chunks: chunks, userAgent: userAgent)
+            fileDownloads[videoId] = download
+            // Queue every chunk now: the background session keeps going while the app is suspended.
+            for index in chunks.indices {
+                startChunk(ChunkReference(videoId: videoId, downloadId: download.id, index: index), of: download)
+            }
+        }
+    }
+
+    private func startChunk(_ ref: ChunkReference, of download: FileDownload) {
+        var request = URLRequest(url: download.chunks[ref.index].url)
+        if let userAgent = download.userAgent {
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        }
+        let task = urlSession.downloadTask(with: request)
+        task.taskDescription = ref.description
+        download.tasks[ref.index] = task
+        task.resume()
+    }
+
+    private func retryChunk(_ ref: ChunkReference, of download: FileDownload) {
+        guard download.retries < 5 else {
+            cancelDownload(videoId: ref.videoId)
+            return
+        }
+        download.retries += 1
+        download.receivedBytes[ref.index] = 0
+        startChunk(ref, of: download)
+    }
+
+    private func fileDownload(for ref: ChunkReference) -> FileDownload? {
+        guard let download = fileDownloads[ref.videoId], download.id == ref.downloadId else { return nil }
+        return download
+    }
+
+    private func assemble(_ download: FileDownload, videoId: String) {
+        let parts = download.chunks.indices.compactMap { download.parts[$0] }
+        let isAudio = pendingMeta[videoId]?.kind == .audio
+        let ext = isAudio ? "m4a" : "mp4"
+        let durationSeconds = pendingMeta[videoId]?.video.durationSeconds ?? 0
+        Task {
+            do {
+                let dest = try downloadsDirectory().appendingPathComponent("\(videoId).\(ext)")
+                try await Task.detached(priority: .utility) { try Self.join(parts, into: dest) }.value
+                if isAudio { await Self.repairDuration(of: dest, expectedSeconds: durationSeconds) }
+                guard fileDownloads[videoId]?.id == download.id else {
+                    // Cancelled while joining.
+                    if fileDownloads[videoId] == nil { try? FileManager.default.removeItem(at: dest) }
+                    return
+                }
+                fileDownloads.removeValue(forKey: videoId)
+                persistFinishedDownload(videoId: videoId, localURL: dest)
+            } catch {
+                downloadLogger.error("Joining chunks failed: \(error.localizedDescription, privacy: .public)")
+                if fileDownloads[videoId]?.id == download.id { cancelDownload(videoId: videoId) }
+            }
+        }
+    }
+
+    /// YouTube's M4A files read as twice their real length, the second half being silence.
+    /// Re-wraps the audio without re-encoding it. Keeps the file as it is if that fails.
+    private nonisolated static func repairDuration(of file: URL, expectedSeconds: Int) async {
+        let asset = AVURLAsset(url: file)
+        guard expectedSeconds > 0,
+              let duration = try? await asset.load(.duration),
+              duration.seconds > Double(expectedSeconds) * 1.5,
+              let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else { return }
+        let fm = FileManager.default
+        let repaired = fm.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).m4a")
+        export.outputURL = repaired
+        export.outputFileType = .m4a
+        // `expectedSeconds` is rounded: one more second keeps the ending.
+        export.timeRange = CMTimeRange(start: .zero, duration: CMTime(value: CMTimeValue(expectedSeconds + 1), timescale: 1))
+        await export.export()
+        if export.status == .completed, (try? fm.replaceItemAt(file, withItemAt: repaired)) != nil { return }
+        downloadLogger.error("Could not repair the audio duration: \(export.error?.localizedDescription ?? "unknown", privacy: .public)")
+        try? fm.removeItem(at: repaired)
+    }
+
+    /// Appends the parts to the first one, deleting each as it goes, so the file never takes twice its size on disk.
+    private nonisolated static func join(_ parts: [URL], into destination: URL) throws {
+        let fm = FileManager.default
+        guard let first = parts.first else { return }
+        let output = try FileHandle(forWritingTo: first)
+        defer { try? output.close() }
+        try output.seekToEnd()
+        for part in parts.dropFirst() {
+            try autoreleasepool { try output.write(contentsOf: Data(contentsOf: part)) }
+            try? fm.removeItem(at: part)
+        }
+        if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+        try fm.moveItem(at: first, to: destination)
+    }
+
     public func cancelDownload(videoId: String) {
+        if let download = fileDownloads.removeValue(forKey: videoId) {
+            download.tasks.values.forEach { $0.cancel() }
+            download.parts.values.forEach { try? FileManager.default.removeItem(at: $0) }
+        }
         activeTasks[videoId]?.cancel()
         activeTasks.removeValue(forKey: videoId)
         activeDownloads.removeValue(forKey: videoId)
@@ -223,11 +371,13 @@ extension DownloadManager: URLSessionDownloadDelegate {
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        guard let videoId = downloadTask.taskDescription, totalBytesExpectedToWrite > 0 else { return }
-        let progress = min(1.0, max(0.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
-        guard shouldPublishProgress(progress, for: videoId) else { return }
+        guard let ref = ChunkReference(downloadTask.taskDescription) else { return }
         Task { @MainActor in
-            self.activeDownloads[videoId]?.progress = progress
+            guard let download = self.fileDownload(for: ref) else { return }
+            download.receivedBytes[ref.index] = totalBytesWritten
+            let progress = min(1, Double(download.receivedBytes.reduce(0, +)) / Double(download.totalLength))
+            guard self.shouldPublishProgress(progress, for: ref.videoId) else { return }
+            self.activeDownloads[ref.videoId]?.progress = progress
         }
     }
 
@@ -236,41 +386,47 @@ extension DownloadManager: URLSessionDownloadDelegate {
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
-        guard let videoId = downloadTask.taskDescription else { return }
+        guard let ref = ChunkReference(downloadTask.taskDescription) else { return }
+        // `location` is deleted when this method returns.
         let fm = FileManager.default
-        let tempCopy = fm.temporaryDirectory.appendingPathComponent("\(videoId)-\(UUID().uuidString)")
-        try? fm.copyItem(at: location, to: tempCopy)
+        let part = fm.temporaryDirectory.appendingPathComponent("\(ref.downloadId)-\(ref.index).part")
+        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+        var isSaved = false
+        if (200...299).contains(status) {
+            try? fm.removeItem(at: part)
+            isSaved = (try? fm.moveItem(at: location, to: part)) != nil
+        }
+        let size = isSaved ? Self.directorySize(at: part) : 0
 
         Task { @MainActor in
-            guard let meta = self.pendingMeta[videoId] else {
-                try? fm.removeItem(at: tempCopy)
+            guard let download = self.fileDownload(for: ref) else {
+                try? fm.removeItem(at: part)
                 return
             }
-            let ext = meta.kind == .audio ? "m4a" : "mp4"
-            do {
-                let dir = try self.downloadsDirectory()
-                let dest = dir.appendingPathComponent("\(videoId).\(ext)")
-                if fm.fileExists(atPath: dest.path) {
-                    try fm.removeItem(at: dest)
-                }
-                try fm.moveItem(at: tempCopy, to: dest)
-                self.persistFinishedDownload(videoId: videoId, localURL: dest)
-            } catch {
-                try? fm.removeItem(at: tempCopy)
-                self.activeTasks.removeValue(forKey: videoId)
-                self.pendingMeta.removeValue(forKey: videoId)
-                self.activeDownloads.removeValue(forKey: videoId)
+            guard isSaved, size == download.chunks[ref.index].length else {
+                downloadLogger.error("Chunk \(ref.index) failed: HTTP \(status), \(size) bytes")
+                try? fm.removeItem(at: part)
+                self.retryChunk(ref, of: download)
+                return
+            }
+            download.parts[ref.index] = part
+            if download.parts.count == download.chunks.count {
+                self.assemble(download, videoId: ref.videoId)
             }
         }
     }
 
     nonisolated public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard error != nil, let videoId = task.taskDescription else { return }
-        clearReportedProgress(for: videoId)
-        Task { @MainActor in
-            self.activeTasks.removeValue(forKey: videoId)
-            self.pendingMeta.removeValue(forKey: videoId)
-            self.activeDownloads.removeValue(forKey: videoId)
+        guard let error else { return }
+        if let ref = ChunkReference(task.taskDescription) {
+            Task { @MainActor in
+                // Nil once cancelled or restarted.
+                guard let download = self.fileDownload(for: ref) else { return }
+                downloadLogger.error("Chunk \(ref.index) failed: \(error.localizedDescription, privacy: .public)")
+                self.retryChunk(ref, of: download)
+            }
+        } else if let videoId = task.taskDescription {
+            Task { @MainActor in self.cancelDownload(videoId: videoId) }
         }
     }
 }
