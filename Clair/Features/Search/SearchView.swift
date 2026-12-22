@@ -35,6 +35,7 @@ public struct SearchView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    .frame(maxWidth: 480)
                     .padding(.horizontal)
                     .padding(.vertical, 6)
                     .onChange(of: selectedFilter) { _, _ in
@@ -62,21 +63,23 @@ public struct SearchView: View {
                         uniquingKeysWith: { first, _ in first }
                     )
                     ScrollView {
-                        LazyVStack(spacing: 16) {
-                            ForEach(filteredItems) { item in
-                                switch item {
-                                case .video(let video):
-                                    VideoRowCard(video: video, watchProgress: historyProgress[video.id])
-                                        .onTapGesture {
-                                            engine.play(video: video, expand: true)
+                        VStack(spacing: 16) {
+                            VideoGrid {
+                                ForEach(filteredItems) { item in
+                                    switch item {
+                                    case .video(let video):
+                                        VideoRowCard(video: video, watchProgress: historyProgress[video.id])
+                                            .onTapGesture {
+                                                engine.play(video: video, expand: true)
+                                            }
+                                    case .channel(let channel):
+                                        NavigationLink {
+                                            ChannelDetailView(channelId: channel.id, fallbackChannel: channel)
+                                        } label: {
+                                            ChannelRowCard(channel: channel)
                                         }
-                                case .channel(let channel):
-                                    NavigationLink {
-                                        ChannelDetailView(channelId: channel.id, fallbackChannel: channel)
-                                    } label: {
-                                        ChannelRowCard(channel: channel)
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
                                 }
                             }
 
@@ -97,7 +100,7 @@ public struct SearchView: View {
                         }
                         .padding(.horizontal)
                         .padding(.top, 8)
-                        .padding(.bottom, 80)
+                        .miniPlayerClearance()
                     }
                 }
             }

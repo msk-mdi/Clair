@@ -341,6 +341,7 @@ public struct VideoDetailView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(DownloadManager.self) private var downloads
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @Query private var subscriptions: [SubscribedChannel]
     @Query private var playlists: [LocalPlaylist]
@@ -374,7 +375,7 @@ public struct VideoDetailView: View {
 
     public var body: some View {
         GeometryReader { geo in
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             // Video player container
             ZStack {
                 RoundedRectangle(cornerRadius: videoCornerRadius(geo.size), style: .continuous)
@@ -458,8 +459,8 @@ public struct VideoDetailView: View {
                     )
             }
             .frame(
-                width: geo.size.width,
-                height: isFullscreen ? geo.size.height : geo.size.width * 9 / 16
+                width: isFullscreen ? geo.size.width : videoSize(geo.size).width,
+                height: isFullscreen ? geo.size.height : videoSize(geo.size).height
             )
             .scaleEffect(
                 isFullscreen ? 1 - min(0.12, fullscreenDrag / 1500) : 1 + min(0.06, -upDrag / 1000),
@@ -494,15 +495,26 @@ public struct VideoDetailView: View {
                         }
 
                         if let video = engine.currentVideo {
-                            videoPageSections(video)
+                            videoPageSections(video, showsRelated: !hasSidebar(geo.size))
                         }
                     }
                     .padding()
                 }
+                .frame(width: videoSize(geo.size).width)
                 // The page slides down and fades while the video shrinks into the corner.
                 .opacity(Double(max(0, 1 - collapse * 2.2)) * (1 - Double(min(0.4, -upDrag / 150))))
                 .offset(y: collapse * geo.size.height * 0.35)
                 .allowsHitTesting(collapse == 0)
+            }
+        }
+        .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+        .overlay(alignment: .topTrailing) {
+            if !isFullscreen, hasSidebar(geo.size) {
+                sidebar
+                    .frame(width: sidebarWidth(geo.size))
+                    .opacity(Double(max(0, 1 - collapse * 2.2)))
+                    .offset(x: collapse * 80)
+                    .allowsHitTesting(collapse == 0)
             }
         }
         .background {
@@ -574,19 +586,67 @@ public struct VideoDetailView: View {
         }
     }
 
+    // MARK: Layout
+
+    /// Wide landscape windows (iPad) show the related videos in a column beside the video.
+    private func hasSidebar(_ size: CGSize) -> Bool {
+        horizontalSizeClass == .regular && size.width >= 960 && size.width > size.height
+    }
+
+    private func sidebarWidth(_ size: CGSize) -> CGFloat {
+        min(380, size.width * 0.3)
+    }
+
+    /// Size of the video when not in fullscreen. In regular width the height is capped, so a short,
+    /// wide window still leaves room for the page (the video is then letterboxed).
+    private func videoSize(_ size: CGSize) -> CGSize {
+        let width = hasSidebar(size) ? size.width - sidebarWidth(size) : size.width
+        let height = width * 9 / 16
+        return CGSize(width: width, height: horizontalSizeClass == .regular ? min(height, size.height * 0.7) : height)
+    }
+
+    private var sidebar: some View {
+        ScrollView {
+            Group {
+                if let related = engine.currentVideo?.relatedVideos, !related.isEmpty {
+                    relatedVideosSection(related)
+                } else if engine.isLoadingNext {
+                    ProgressView()
+                        .padding(.top, 40)
+                } else {
+                    Text("No related videos")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 40)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding()
+        }
+    }
+
     // MARK: Mini player
 
-    /// Mini video width relative to the full player width.
+    /// Mini video width relative to the full player's video width.
     private func miniScale(_ size: CGSize) -> CGFloat {
         guard size.width > 0 else { return 0.45 }
-        return min(size.width * 0.46, 240) / size.width
+        return min(size.width * 0.46, horizontalSizeClass == .regular ? 320 : 240) / videoSize(size).width
     }
 
     /// Top-left corner of the mini video: bottom-right of the screen, just above the tab bar.
     private func miniOrigin(_ size: CGSize) -> CGPoint {
-        let miniWidth = size.width * miniScale(size)
-        let miniHeight = miniWidth * 9 / 16
-        return CGPoint(x: size.width - miniWidth - 12, y: size.height - miniHeight - 66)
+        let video = videoSize(size)
+        let scale = miniScale(size)
+        return CGPoint(
+            x: size.width - video.width * scale - 12,
+            y: size.height - video.height * scale - (hasBottomTabBar ? 66 : 12)
+        )
+    }
+
+    /// Since iPadOS 18 the tab bar sits at the top in regular width.
+    private var hasBottomTabBar: Bool {
+        guard #available(iOS 18, *) else { return true }
+        return OrientationManager.isPhone || horizontalSizeClass != .regular
     }
 
     /// Corner radius in the unscaled container, so the mini video shows ~12 pt corners once scaled down.
@@ -640,7 +700,7 @@ public struct VideoDetailView: View {
 
     /// How far the mini video slides right before it has fully faded: its own width.
     private func miniSwipeFadeDistance(_ size: CGSize) -> CGFloat {
-        max(1, size.width * miniScale(size))
+        max(1, videoSize(size).width * miniScale(size))
     }
 
     /// Mini player: a left-to-right swipe slides the video off the right edge and closes it.
@@ -755,7 +815,7 @@ public struct VideoDetailView: View {
     }
 
     @ViewBuilder
-    private func videoPageSections(_ video: VideoDetails) -> some View {
+    private func videoPageSections(_ video: VideoDetails, showsRelated: Bool) -> some View {
         videoHeaderSection(video)
         actionBar(video)
         descriptionCard(video)
@@ -768,7 +828,7 @@ public struct VideoDetailView: View {
             CommentsTeaser(video: video)
         }
 
-        if !video.relatedVideos.isEmpty {
+        if showsRelated, !video.relatedVideos.isEmpty {
             relatedVideosSection(video.relatedVideos)
         }
     }
@@ -997,14 +1057,16 @@ public struct VideoDetailView: View {
     @ViewBuilder
     private func relatedVideosSection(_ related: [VideoSummary]) -> some View {
         let filtered = settings.hideShorts ? related.filter { !$0.isShort } : related
-        LazyVStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
             Text("Up Next")
                 .font(.subheadline.weight(.semibold))
-            ForEach(filtered) { item in
-                VideoRowCard(video: item)
-                    .onTapGesture {
-                        engine.play(video: item, expand: true)
-                    }
+            VideoGrid {
+                ForEach(filtered) { item in
+                    VideoRowCard(video: item)
+                        .onTapGesture {
+                            engine.play(video: item, expand: true)
+                        }
+                }
             }
         }
     }
@@ -1269,6 +1331,34 @@ struct SeekFeedbackOverlay: View {
 }
 
 // MARK: - Reusable Video Card
+
+/// Lays out video cards in as many columns as fit: one on iPhone, two to four on iPad.
+struct VideoGrid<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 280), spacing: 20, alignment: .top)],
+            alignment: .leading,
+            spacing: 18
+        ) {
+            content
+        }
+    }
+}
+
+/// Bottom space that lets the last cards scroll clear of the mini player, which is larger on iPad.
+private struct MiniPlayerClearance: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    func body(content: Content) -> some View {
+        content.padding(.bottom, horizontalSizeClass == .regular ? 210 : 80)
+    }
+}
+
+extension View {
+    func miniPlayerClearance() -> some View { modifier(MiniPlayerClearance()) }
+}
 
 public struct VideoRowCard: View {
     public let video: VideoSummary

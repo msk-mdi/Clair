@@ -9,6 +9,7 @@ public struct ChannelDetailView: View {
     @Environment(PlayerEngine.self) private var engine
     @Environment(AppSettings.self) private var settings
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Query private var subscriptions: [SubscribedChannel]
 
     @State private var channelHeader: ChannelSummary?
@@ -40,12 +41,12 @@ public struct ChannelDetailView: View {
             VStack(alignment: .leading, spacing: 14) {
                 if let bannerURL {
                     // The banner (~6:1) is drawn in an overlay so its aspect-fill size can't
-                    // widen the page; the layout size is the full width x 110 pt.
+                    // widen the page; the layout size is the full width x a fixed height.
                     Color.secondary.opacity(0.2)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 110)
+                        .frame(height: horizontalSizeClass == .regular ? 190 : 110)
                         .overlay {
-                            CachedAsyncImage(url: bannerURL, targetPixelSize: 1200) {
+                            CachedAsyncImage(url: bannerURL, targetPixelSize: horizontalSizeClass == .regular ? 2400 : 1200) {
                                 Color.clear
                             }
                         }
@@ -96,12 +97,14 @@ public struct ChannelDetailView: View {
                 } else if let error = errorMessage, videos.isEmpty {
                     ContentUnavailableView("Couldn't Load Channel", systemImage: "exclamationmark.triangle", description: Text(error))
                 } else {
-                    LazyVStack(spacing: 18) {
-                        ForEach(displayedVideos) { video in
-                            VideoRowCard(video: video)
-                                .onTapGesture {
-                                    engine.play(video: video, expand: true)
-                                }
+                    VStack(spacing: 18) {
+                        VideoGrid {
+                            ForEach(displayedVideos) { video in
+                                VideoRowCard(video: video)
+                                    .onTapGesture {
+                                        engine.play(video: video, expand: true)
+                                    }
+                            }
                         }
 
                         if continuationToken != nil {
@@ -113,7 +116,7 @@ public struct ChannelDetailView: View {
                         }
                     }
                     .padding(.horizontal)
-                    .padding(.bottom, 80)
+                    .miniPlayerClearance()
                 }
             }
         }

@@ -41,6 +41,7 @@ public struct FeedView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .frame(maxWidth: 480)
                 .padding(.horizontal)
                 .padding(.vertical, 8)
 
@@ -78,7 +79,7 @@ public struct FeedView: View {
                             uniquingKeysWith: { first, _ in first }
                         )
                         ScrollView {
-                            LazyVStack(spacing: 18) {
+                            VideoGrid {
                                 ForEach(displayedVideos) { video in
                                     VideoRowCard(video: video, watchProgress: historyProgress[video.id])
                                         .onTapGesture {
@@ -88,7 +89,7 @@ public struct FeedView: View {
                             }
                             .padding(.horizontal)
                             .padding(.top, 8)
-                            .padding(.bottom, 80)
+                            .miniPlayerClearance()
                         }
                         // New identity per feed/category, so switching starts at the top.
                         .id(mode == .discover ? discoverCategory.rawValue : mode.rawValue)
