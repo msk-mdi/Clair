@@ -26,6 +26,15 @@
       },
       "versions": [
         {
+          "version": "1.3.2",
+          "buildVersion": "9",
+          "date": "2026-12-22T15:12:28Z",
+          "localizedDescription": "- Don't show a channel's handle twice in search\n- Name the channel on later pages, confirm clearing history, update notes\n- Keep downloads across relaunches and report failures\n- Fix live flag, channel page metadata, dubbed audio and localized Takeout headers\n- Fix search races, playlist order, speed labels and release checks\n- Keep the subscription feed when a refresh fails\n- Honour the background audio setting and resume after interruptions\n- Keep the resume position and streams tied to the right video\n- Remove a stray line from the 1.3.1 notes\n- Keep source.json updates out of the release notes",
+          "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.3.2/Clair.ipa",
+          "size": 6296813,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.3.1",
           "buildVersion": "8",
           "date": "2026-12-22T13:58:25Z",
@@ -89,11 +98,11 @@
           "minOSVersion": "17.0"
         }
       ],
-      "version": "1.3.1",
-      "versionDate": "2026-12-22T13:58:25Z",
-      "versionDescription": "- Fix videos that don't start or turn black while playing\n- Download files at full speed and fix the audio length\n- Show the player controls on the first tap",
-      "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.3.1/Clair.ipa",
-      "size": 6216805
+      "version": "1.3.2",
+      "versionDate": "2026-12-22T15:12:28Z",
+      "versionDescription": "- Don't show a channel's handle twice in search\n- Name the channel on later pages, confirm clearing history, update notes\n- Keep downloads across relaunches and report failures\n- Fix live flag, channel page metadata, dubbed audio and localized Takeout headers\n- Fix search races, playlist order, speed labels and release checks\n- Keep the subscription feed when a refresh fails\n- Honour the background audio setting and resume after interruptions\n- Keep the resume position and streams tied to the right video\n- Remove a stray line from the 1.3.1 notes\n- Keep source.json updates out of the release notes",
+      "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.3.2/Clair.ipa",
+      "size": 6296813
     }
   ],
   "news": []
