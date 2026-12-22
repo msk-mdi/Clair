@@ -49,6 +49,7 @@ public actor InnerTubeClient {
         // Batch 2 concurrent ANDROID attempts at a time (up to 5 total) to cut median startup latency before falling back.
         let androidBatches = [2, 2, 1]
         for batchSize in androidBatches {
+            try Task.checkCancellation()
             if let verified = await runParallelPlayerBatch(
                 videoId: videoId,
                 profile: .android,
@@ -58,9 +59,11 @@ public actor InnerTubeClient {
             ) {
                 return verified
             }
+            try Task.checkCancellation()
         }
 
         for profile in [InnerTubeClientProfile.androidVR, .tvEmbedded, .ios] {
+            try Task.checkCancellation()
             switch await attemptPlayer(videoId: videoId, profile: profile) {
             case .verified(let details, let streams):
                 return (details, streams)
@@ -71,8 +74,10 @@ public actor InnerTubeClient {
             case .failed(let error):
                 lastError = error
             }
+            try Task.checkCancellation()
         }
 
+        try Task.checkCancellation()
         if let fallback = unverifiedFallback {
             return fallback
         }
@@ -194,7 +199,8 @@ public actor InnerTubeClient {
         // Without a length only the start could be probed, and that passes even for URLs that are cut off.
         guard let length, length > 0 else { return false }
         let start = length > 131_072 ? length / 100 * 95 : 0
-        items.append(URLQueryItem(name: "range", value: "\(start)-\(start + 4_095)"))
+        let end = min(start + 4_095, length - 1)
+        items.append(URLQueryItem(name: "range", value: "\(start)-\(end)"))
         components.queryItems = items
         guard let probeURL = components.url else { return false }
 
@@ -331,7 +337,7 @@ public actor InnerTubeClient {
             if case .video(let v) = item { return v }
             return nil
         }
-        return BrowsePage(videos: videos, continuationToken: fallbackSearch.continuationToken)
+        return BrowsePage(videos: videos, continuationToken: nil)
     }
 
     /// Loads one Discover category. `.home` keeps the home-feed fallbacks; the others browse YouTube's
@@ -358,12 +364,15 @@ public actor InnerTubeClient {
     }
 
     public func fetchChannelVideos(channelId: String, continuation: String? = nil) async throws -> BrowsePage {
+        if let continuation {
+            return try await fetchBrowse(browseId: channelId, continuation: continuation)
+        }
         // EgZ2aWRlb3PyBgQKAjoA selects the channel's Videos tab
-        if let page = try? await fetchBrowse(browseId: channelId, params: "EgZ2aWRlb3PyBgQKAjoA", continuation: continuation),
+        if let page = try? await fetchBrowse(browseId: channelId, params: "EgZ2aWRlb3PyBgQKAjoA"),
            !page.videos.isEmpty || page.channelHeader != nil {
             return page
         }
-        return try await fetchBrowse(browseId: channelId, continuation: continuation)
+        return try await fetchBrowse(browseId: channelId)
     }
 
     private func post(endpoint: String, body: [String: Any], profile: InnerTubeClientProfile, includeVisitorData: Bool = true) async throws -> Data {

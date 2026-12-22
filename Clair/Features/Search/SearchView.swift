@@ -13,6 +13,7 @@ public struct SearchView: View {
     @State private var continuationToken: String?
     @State private var isLoading = false
     @State private var isLoadingMore = false
+    @State private var hasSearched = false
     @State private var errorMessage: String?
     @State private var searchTask: Task<Void, Never>?
 
@@ -29,7 +30,7 @@ public struct SearchView: View {
     public var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if !items.isEmpty || isLoading {
+                if hasSearched || !items.isEmpty || isLoading {
                     Picker("Filter", selection: $selectedFilter) {
                         ForEach(SearchFilter.allCases) { f in
                             Text(f.rawValue).tag(f)
@@ -58,6 +59,8 @@ public struct SearchView: View {
                         Button("Retry") { startSearch() }
                             .buttonStyle(.borderedProminent)
                     }
+                } else if hasSearched && filteredItems.isEmpty {
+                    ContentUnavailableView.search(text: query)
                 } else {
                     let historyProgress = Dictionary(
                         history.map { ($0.videoId, $0.progress) },
@@ -114,6 +117,7 @@ public struct SearchView: View {
                 // Clearing the field brings the recent searches back.
                 guard newQuery.isEmpty else { return }
                 searchTask?.cancel()
+                hasSearched = false
                 items = []
                 continuationToken = nil
                 errorMessage = nil
@@ -163,6 +167,7 @@ public struct SearchView: View {
     private func performSearch() async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        hasSearched = true
         settings.recordSearch(trimmed)
         isLoading = true
         errorMessage = nil

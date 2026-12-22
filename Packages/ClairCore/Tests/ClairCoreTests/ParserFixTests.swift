@@ -90,6 +90,74 @@ final class ParserFixTests: XCTestCase {
         )
     }
 
+    // MARK: - Channel Header & Watch URL
+
+    func testPageHeaderViewModelExtractsHandleAndSubscribers() throws {
+        let json = """
+        {
+          "header": {
+            "pageHeaderRenderer": {
+              "content": {
+                "pageHeaderViewModel": {
+                  "title": { "dynamicTextViewModel": { "text": { "content": "MKBHD" } } },
+                  "metadata": {
+                    "contentMetadataViewModel": {
+                      "metadataRows": [
+                        { "metadataParts": [{ "text": { "content": "@mkbhd" } }] },
+                        { "metadataParts": [{ "text": { "content": "21.5M subscribers" } }, { "text": { "content": "1.8K videos" } }] }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "metadata": { "channelMetadataRenderer": { "externalId": "UCBJycsmduvYEL83R_U4JriQ" } }
+        }
+        """
+        let page = try InnerTubeParsers.parseBrowse(data: Data(json.utf8))
+        XCTAssertEqual(page.channelHeader?.id, "UCBJycsmduvYEL83R_U4JriQ")
+        XCTAssertEqual(page.channelHeader?.name, "MKBHD")
+        XCTAssertEqual(page.channelHeader?.handle, "@mkbhd")
+        XCTAssertEqual(page.channelHeader?.subscriberCountText, "21.5M subscribers")
+    }
+
+    func testPageHeaderViewModelWithoutHandleStillExtractsSubscribers() throws {
+        let json = """
+        {
+          "header": {
+            "pageHeaderRenderer": {
+              "content": {
+                "pageHeaderViewModel": {
+                  "title": { "dynamicTextViewModel": { "text": { "content": "Topic" } } },
+                  "metadata": {
+                    "contentMetadataViewModel": {
+                      "metadataRows": [
+                        { "metadataParts": [{ "text": { "content": "500K subscribers" } }] }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "metadata": { "channelMetadataRenderer": { "externalId": "UCtopic0000000000000000" } }
+        }
+        """
+        let page = try InnerTubeParsers.parseBrowse(data: Data(json.utf8))
+        XCTAssertNil(page.channelHeader?.handle)
+        XCTAssertEqual(page.channelHeader?.subscriberCountText, "500K subscribers")
+    }
+
+    func testVideoSummaryWatchURLSafelyEncodesSpecialCharacters() {
+        let video = VideoSummary(id: "bad id?x=1&y=2", title: "Test", channelId: "c", channelName: "C")
+        let components = URLComponents(url: video.watchURL, resolvingAgainstBaseURL: false)
+        XCTAssertEqual(components?.scheme, "https")
+        XCTAssertEqual(components?.host, "www.youtube.com")
+        XCTAssertEqual(components?.path, "/watch")
+        XCTAssertEqual(components?.queryItems?.first(where: { $0.name == "v" })?.value, "bad id?x=1&y=2")
+    }
+
     // MARK: - Fixtures
 
     private static let channelId = "UCBJycsmduvYEL83R_U4JriQ"

@@ -324,7 +324,7 @@ public final class PlayerEngine {
 
     public func seek(to seconds: Double) {
         let clamped = max(0, duration > 0 ? min(seconds, duration) : seconds)
-        if pendingSeekTime != nil || player.currentItem == nil { pendingSeekTime = clamped }
+        if pendingSeekTime != nil || player.currentItem?.status != .readyToPlay { pendingSeekTime = clamped }
         let cmTime = CMTime(seconds: clamped, preferredTimescale: 600)
         player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
         currentTime = clamped
@@ -460,7 +460,7 @@ public final class PlayerEngine {
         pendingSeekTime = seekTo.flatMap { $0 > 1 ? $0 : nil }
         startStallMonitor(generation: generation)
 
-        let tryNext: () -> Void = { [weak self] in
+        let tryNext: @MainActor @Sendable () -> Void = { [weak self] in
             guard let self, self.playbackGeneration == generation else { return }
             self.startPlayback(
                 streams: streams,
@@ -561,7 +561,7 @@ public final class PlayerEngine {
         _ item: AVPlayerItem,
         generation: Int,
         isLastCandidate: Bool,
-        onFailure: @escaping () -> Void
+        onFailure: @escaping @MainActor @Sendable () -> Void
     ) {
         statusObservation?.invalidate()
         var wasReady = false
@@ -596,10 +596,16 @@ public final class PlayerEngine {
             to: CMTime(seconds: target, preferredTimescale: 600),
             toleranceBefore: .zero,
             toleranceAfter: .zero
-        ) { [weak self] _ in
+        ) { [weak self] finished in
             Task { @MainActor [weak self] in
                 guard let self, self.playbackGeneration == generation else { return }
-                self.pendingSeekTime = nil
+                if finished && self.pendingSeekTime == target {
+                    self.pendingSeekTime = nil
+                } else if let latest = self.pendingSeekTime, latest != target {
+                    self.finishPendingSeek(generation: generation)
+                } else if !finished {
+                    self.pendingSeekTime = nil
+                }
             }
         }
     }
@@ -672,7 +678,7 @@ public final class PlayerEngine {
                 let time = self.player.currentTime().seconds
                 let isStalled = self.wantsToPlay
                     && (self.player.currentItem == nil || self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
-                    && time == lastTime
+                    && (!time.isFinite || time == lastTime)
                 lastTime = time
                 if self.wantsToPlay, self.isNearUnreadablePart(at: time) {
                     self.recoverPlayback(reason: "The video stopped loading.")
@@ -872,9 +878,11 @@ public final class PlayerEngine {
             forName: .AVPlayerItemDidPlayToEndTime,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
+            let item = note.object as? AVPlayerItem
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, let item, item === self.player.currentItem else { return }
+                self.wantsToPlay = false
                 self.isPlaying = false
                 self.saveWatchHistory(force: true)
             }

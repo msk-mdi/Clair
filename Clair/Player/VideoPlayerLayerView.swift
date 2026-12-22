@@ -11,16 +11,16 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
     public let keepsPlayingInBackground: Bool
     @Binding public var isPiPActive: Bool
     @Binding public var pipToggleToken: Int
-    public var onDoubleTapSeek: (Double) -> Void
+    public var onDoubleTapSeek: @MainActor (Double) -> Void
     /// Called on the first tap without waiting for a second one, so it also precedes `onDoubleTapSeek`.
-    public var onSingleTap: () -> Void
+    public var onSingleTap: @MainActor () -> Void
     /// Zoom the video to fill its view (aspect fill, crops edges) instead of fitting it.
     public var fillsView: Bool
     /// Called once per pinch: true when pinching out (zoom in), false when pinching in.
-    public var onPinchZoom: (Bool) -> Void
-    public var onVerticalPan: (VerticalPanEvent) -> Void
+    public var onPinchZoom: @MainActor (Bool) -> Void
+    public var onVerticalPan: @MainActor (VerticalPanEvent) -> Void
     /// Mostly-horizontal swipes (x translation); the recognizer only starts when this is set.
-    public var onHorizontalPan: ((VerticalPanEvent) -> Void)?
+    public var onHorizontalPan: (@MainActor (VerticalPanEvent) -> Void)?
     /// Rounded corners set on the UIKit layer: a SwiftUI clip/mask over AVPlayerLayer renders black.
     public var cornerRadius: CGFloat
 
@@ -35,12 +35,12 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
         keepsPlayingInBackground: Bool,
         isPiPActive: Binding<Bool>,
         pipToggleToken: Binding<Int>,
-        onDoubleTapSeek: @escaping (Double) -> Void = { _ in },
-        onSingleTap: @escaping () -> Void = {},
+        onDoubleTapSeek: @escaping @MainActor (Double) -> Void = { _ in },
+        onSingleTap: @escaping @MainActor () -> Void = {},
         fillsView: Bool = false,
-        onPinchZoom: @escaping (Bool) -> Void = { _ in },
-        onVerticalPan: @escaping (VerticalPanEvent) -> Void = { _ in },
-        onHorizontalPan: ((VerticalPanEvent) -> Void)? = nil,
+        onPinchZoom: @escaping @MainActor (Bool) -> Void = { _ in },
+        onVerticalPan: @escaping @MainActor (VerticalPanEvent) -> Void = { _ in },
+        onHorizontalPan: (@MainActor (VerticalPanEvent) -> Void)? = nil,
         cornerRadius: CGFloat = 0
     ) {
         self.player = player
@@ -107,7 +107,7 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
         var lastPiPToggleToken: Int
         var isDetachedForBackground = false
         private weak var containerView: PlayerContainerUIView?
-        private var observers: [NSObjectProtocol] = []
+        private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
 
         init(_ parent: VideoPlayerLayerView) {
             self.parent = parent
@@ -236,12 +236,14 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                guard let self, let container = self.containerView else { return }
-                let pipActive = self.pipController?.isPictureInPictureActive ?? false
-                if !pipActive && !self.parent.autoStartPiP && self.parent.keepsPlayingInBackground {
-                    // Detach player from layer so background audio continues uninterrupted
-                    self.isDetachedForBackground = true
-                    container.playerLayer.player = nil
+                MainActor.assumeIsolated {
+                    guard let self, let container = self.containerView else { return }
+                    let pipActive = self.pipController?.isPictureInPictureActive ?? false
+                    if !pipActive && !self.parent.autoStartPiP && self.parent.keepsPlayingInBackground {
+                        // Detach player from layer so background audio continues uninterrupted
+                        self.isDetachedForBackground = true
+                        container.playerLayer.player = nil
+                    }
                 }
             }
             let fg = NotificationCenter.default.addObserver(
@@ -249,10 +251,12 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                guard let self, let container = self.containerView else { return }
-                if self.isDetachedForBackground {
-                    self.isDetachedForBackground = false
-                    container.playerLayer.player = self.parent.player
+                MainActor.assumeIsolated {
+                    guard let self, let container = self.containerView else { return }
+                    if self.isDetachedForBackground {
+                        self.isDetachedForBackground = false
+                        container.playerLayer.player = self.parent.player
+                    }
                 }
             }
             observers.append(contentsOf: [bg, fg])
@@ -269,11 +273,11 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
 
         // MARK: - AVPictureInPictureControllerDelegate
 
-        public func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        nonisolated public func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
             Task { @MainActor in self.parent.isPiPActive = true }
         }
 
-        public func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        nonisolated public func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
             Task { @MainActor in self.parent.isPiPActive = false }
         }
     }

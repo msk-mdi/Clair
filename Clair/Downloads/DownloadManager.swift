@@ -47,6 +47,7 @@ public final class DownloadManager: NSObject {
     private var isReconnecting = true
     private var tasksFailedWhileReconnecting: Set<Int> = []
     private var finishing: Set<String> = []
+    private var repairing: Set<String> = []
     private var busyCount = 0
     private nonisolated let lastReportedProgress = OSAllocatedUnfairLock(initialState: [String: Double]())
 
@@ -67,6 +68,8 @@ public final class DownloadManager: NSObject {
         var storedPath: String?
         /// The file at `storedPath` is whole; only listing it is left.
         var isComplete = false
+        /// Set once M4A duration repair has finished (optional for older `pending.json` compatibility).
+        var isRepaired: Bool?
 
         var fileURL: URL? { storedPath.flatMap(DownloadedItem.fileURL(forStoredPath:)) }
     }
@@ -164,7 +167,7 @@ public final class DownloadManager: NSObject {
     public func attach(_ context: ModelContext) {
         modelContext = context
         for (videoId, record) in pending where record.isComplete {
-            listFinishedDownload(videoId: videoId)
+            finishFile(videoId: videoId)
         }
     }
 
@@ -331,6 +334,8 @@ public final class DownloadManager: NSObject {
     }
 
     private func reconnectTasks() async {
+        beginWork()
+        defer { endWork() }
         let restored = pending
         let fileTasks = await urlSession.allTasks
         let assetTasks = await hlsSession.allTasks
@@ -541,19 +546,25 @@ public final class DownloadManager: NSObject {
 
     private func finishFile(videoId: String) {
         guard let record = pending[videoId], record.isComplete else { return }
-        guard record.kind == .audio, let file = record.fileURL else {
+        guard record.kind == .audio, record.isRepaired != true, let file = record.fileURL else {
             listFinishedDownload(videoId: videoId)
             return
         }
+        guard !finishing.contains(record.downloadId), repairing.insert(record.downloadId).inserted else { return }
         beginWork()
         Task {
-            defer { endWork() }
+            defer {
+                repairing.remove(record.downloadId)
+                endWork()
+            }
             await Self.repairDuration(of: file, expectedSeconds: record.video.durationSeconds)
             guard pending[videoId]?.downloadId == record.downloadId else {
                 // Cancelled meanwhile.
                 Self.removeInBackground([file])
                 return
             }
+            pending[videoId]?.isRepaired = true
+            saveState()
             listFinishedDownload(videoId: videoId)
         }
     }

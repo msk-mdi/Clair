@@ -454,8 +454,22 @@ public enum InnerTubeParsers {
                     .flatMap { ($0["image"] as? [String: Any])?["sources"] as? [[String: Any]] }
                 bannerURL = bannerSources?.last.flatMap { $0["url"] as? String }.flatMap(normalizeURL)
                 let id = (((root["metadata"] as? [String: Any])?["channelMetadataRenderer"] as? [String: Any])?["externalId"] as? String) ?? ""
+                var handle: String?
+                var subs: String?
+                if let rows = ((vm["metadata"] as? [String: Any])?["contentMetadataViewModel"] as? [String: Any])?["metadataRows"] as? [[String: Any]] {
+                    for row in rows {
+                        for part in row["metadataParts"] as? [[String: Any]] ?? [] {
+                            guard let content = (part["text"] as? [String: Any])?["content"] as? String else { continue }
+                            if handle == nil, content.hasPrefix("@") {
+                                handle = content
+                            } else if subs == nil, content.localizedCaseInsensitiveContains("subscriber") {
+                                subs = content
+                            }
+                        }
+                    }
+                }
                 if !title.isEmpty {
-                    channelHeader = ChannelSummary(id: id, name: title, avatarURL: avatar)
+                    channelHeader = ChannelSummary(id: id, name: title, handle: handle, avatarURL: avatar, subscriberCountText: subs)
                 }
             }
         }

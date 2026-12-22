@@ -18,10 +18,14 @@ public struct FeedView: View {
 
     @State private var mode: FeedMode = .subscriptions
     @State private var subscriptionVideos: [VideoSummary] = []
+    @State private var loadedSubscriptionIDs: [String] = []
+    @State private var subscriptionsTask: Task<Void, Never>?
     @State private var discoverCategory: DiscoverCategory = .home
     @State private var discoverVideos: [DiscoverCategory: [VideoSummary]] = [:]
     @State private var isLoading = false
     @State private var errorMessage: String?
+
+    private var subscriptionIDs: [String] { subscriptions.map(\.channelId) }
 
     public init(onSwitchToSearch: @escaping () -> Void = {}) {
         self.onSwitchToSearch = onSwitchToSearch
@@ -112,13 +116,18 @@ public struct FeedView: View {
                 }
             }
             .task(id: "\(mode.rawValue)-\(discoverCategory.rawValue)") {
-                if displayedVideos.isEmpty {
-                    await refresh()
+                if mode == .subscriptions {
+                    if displayedVideos.isEmpty || subscriptionIDs != loadedSubscriptionIDs {
+                        await loadSubscriptions()
+                    }
+                } else if displayedVideos.isEmpty {
+                    await loadDiscover()
                 }
             }
-            .onChange(of: subscriptions.count) { _, _ in
-                if mode == .subscriptions {
-                    Task { await loadSubscriptions() }
+            .onChange(of: subscriptionIDs) { _, newIDs in
+                if mode == .subscriptions && newIDs != loadedSubscriptionIDs {
+                    subscriptionsTask?.cancel()
+                    subscriptionsTask = Task { await loadSubscriptions() }
                 }
             }
         }
@@ -161,15 +170,17 @@ public struct FeedView: View {
     }
 
     private func loadSubscriptions(force: Bool = false) async {
-        let ids = subscriptions.map(\.channelId)
+        let ids = subscriptionIDs
         guard !ids.isEmpty else {
             subscriptionVideos = []
+            loadedSubscriptionIDs = []
             return
         }
         isLoading = true
-        defer { isLoading = false }
+        defer { if mode == .subscriptions && !Task.isCancelled { isLoading = false } }
         do {
             subscriptionVideos = try await engine.channelRSS.fetchAggregatedFeed(channelIds: ids, forceRefresh: force)
+            loadedSubscriptionIDs = ids
             errorMessage = nil
         } catch {
             // Keep whatever is on screen; the error only shows when the feed is empty.

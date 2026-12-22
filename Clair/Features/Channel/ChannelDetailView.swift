@@ -16,6 +16,7 @@ public struct ChannelDetailView: View {
     @State private var bannerURL: URL?
     @State private var videos: [VideoSummary] = []
     @State private var continuationToken: String?
+    @State private var loadedChannelId: String?
     @State private var isLoading = false
     @State private var isLoadingMore = false
     @State private var errorMessage: String?
@@ -96,7 +97,14 @@ public struct ChannelDetailView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.top, 40)
                 } else if let error = errorMessage, videos.isEmpty {
-                    ContentUnavailableView("Couldn't Load Channel", systemImage: "exclamationmark.triangle", description: Text(error))
+                    ContentUnavailableView {
+                        Label("Couldn't Load Channel", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(error)
+                    } actions: {
+                        Button("Retry") { Task { await loadChannel() } }
+                            .buttonStyle(.borderedProminent)
+                    }
                 } else {
                     VStack(spacing: 18) {
                         VideoGrid {
@@ -124,7 +132,14 @@ public struct ChannelDetailView: View {
         }
         .navigationTitle(activeChannel.name)
         .navigationBarTitleDisplayMode(.inline)
-        .task {
+        .task(id: channelId) {
+            if loadedChannelId != channelId {
+                channelHeader = nil
+                bannerURL = nil
+                videos = []
+                continuationToken = nil
+                errorMessage = nil
+            }
             if videos.isEmpty {
                 await loadChannel()
             }
@@ -137,11 +152,24 @@ public struct ChannelDetailView: View {
         defer { isLoading = false }
         do {
             let page = try await engine.innerTube.fetchChannelVideos(channelId: channelId)
-            channelHeader = page.channelHeader ?? fallbackChannel
+            loadedChannelId = channelId
+            if let header = page.channelHeader {
+                channelHeader = ChannelSummary(
+                    id: header.id.isEmpty ? (fallbackChannel?.id ?? channelId) : header.id,
+                    name: header.name,
+                    handle: header.handle ?? fallbackChannel?.handle,
+                    avatarURL: header.avatarURL ?? fallbackChannel?.avatarURL,
+                    subscriberCountText: header.subscriberCountText ?? fallbackChannel?.subscriberCountText,
+                    descriptionSnippet: header.descriptionSnippet ?? fallbackChannel?.descriptionSnippet
+                )
+            } else {
+                channelHeader = fallbackChannel
+            }
             bannerURL = page.bannerURL
             videos = page.videos
             continuationToken = page.continuationToken
         } catch {
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled { return }
             errorMessage = error.localizedDescription
         }
     }

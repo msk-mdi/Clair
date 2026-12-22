@@ -47,7 +47,11 @@ public final class ImageCache: @unchecked Sendable {
             return task
         }
         let result = await task.value
-        lock.withLock { _ = inFlight.removeValue(forKey: key) }
+        lock.withLock {
+            if inFlight[key] == task {
+                _ = inFlight.removeValue(forKey: key)
+            }
+        }
         return result
     }
 
@@ -113,6 +117,7 @@ public struct CachedAsyncImage<Placeholder: View>: View {
     private let placeholder: () -> Placeholder
 
     @State private var loadedImage: UIImage?
+    @State private var loadedURL: URL?
 
     public init(
         url: URL?,
@@ -124,13 +129,15 @@ public struct CachedAsyncImage<Placeholder: View>: View {
         self.targetPixelSize = targetPixelSize
         self.contentMode = contentMode
         self.placeholder = placeholder
-        if let url {
-            self._loadedImage = State(initialValue: ImageCache.shared.cachedImage(for: url, targetPixelSize: targetPixelSize))
+        if let url, let cached = ImageCache.shared.cachedImage(for: url, targetPixelSize: targetPixelSize) {
+            self._loadedImage = State(initialValue: cached)
+            self._loadedURL = State(initialValue: url)
         }
     }
 
     public var body: some View {
-        let displayImage = loadedImage ?? url.flatMap { ImageCache.shared.cachedImage(for: $0, targetPixelSize: targetPixelSize) }
+        let displayImage = (loadedURL == url ? loadedImage : nil)
+            ?? url.flatMap { ImageCache.shared.cachedImage(for: $0, targetPixelSize: targetPixelSize) }
         Group {
             if let uiImage = displayImage {
                 Image(uiImage: uiImage)
@@ -143,16 +150,20 @@ public struct CachedAsyncImage<Placeholder: View>: View {
         .task(id: url) {
             guard let url else {
                 loadedImage = nil
+                loadedURL = nil
                 return
             }
             if let cached = ImageCache.shared.cachedImage(for: url, targetPixelSize: targetPixelSize) {
                 loadedImage = cached
+                loadedURL = url
                 return
             }
             loadedImage = nil
+            loadedURL = nil
             let fetched = await ImageCache.shared.image(for: url, targetPixelSize: targetPixelSize)
             guard !Task.isCancelled else { return }
             loadedImage = fetched
+            loadedURL = fetched != nil ? url : nil
         }
     }
 }

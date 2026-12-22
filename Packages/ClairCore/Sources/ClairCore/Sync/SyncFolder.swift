@@ -22,12 +22,20 @@ public struct SyncFolder: Sendable {
     public func read(timeout: TimeInterval) async throws -> Contents {
         let deadline = Date().addingTimeInterval(timeout)
         var files = try syncFiles()
+        var downloadRequested = Set<URL>()
         for file in files where Self.status(of: file) != .current {
-            try? FileManager.default.startDownloadingUbiquitousItem(at: file)
+            if downloadRequested.insert(file).inserted {
+                try? FileManager.default.startDownloadingUbiquitousItem(at: file)
+            }
         }
         while files.contains(where: { Self.status(of: $0) != .current }), Date() < deadline {
             try await Task.sleep(for: .milliseconds(400))
             files = try syncFiles()
+            for file in files where Self.status(of: file) != .current {
+                if downloadRequested.insert(file).inserted {
+                    try? FileManager.default.startDownloadingUbiquitousItem(at: file)
+                }
+            }
         }
 
         var contents = Contents()

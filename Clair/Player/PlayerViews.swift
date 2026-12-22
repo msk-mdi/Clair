@@ -60,10 +60,11 @@ public struct VideoScrubberBar: View {
                 }
 
                 // Thumb
+                let thumbSize: CGFloat = isDragging ? 16 : 12
                 Circle()
                     .fill(Color.red)
-                    .frame(width: isDragging ? 16 : 12, height: isDragging ? 16 : 12)
-                    .offset(x: max(0, min(width - 12, width * progress - 6)))
+                    .frame(width: thumbSize, height: thumbSize)
+                    .offset(x: max(0, min(width - thumbSize, width * progress - thumbSize / 2)))
             }
             .frame(height: 28)
             .contentShape(Rectangle())
@@ -397,114 +398,7 @@ public struct VideoDetailView: View {
     public var body: some View {
         GeometryReader { geo in
         VStack(alignment: .leading, spacing: 0) {
-            // Video player container
-            ZStack {
-                RoundedRectangle(cornerRadius: videoCornerRadius(geo.size), style: .continuous)
-                    .fill(.black)
-                    .ignoresSafeArea(edges: isFullscreen ? .all : [])
-
-                // Always keep the player view mounted: it owns the tap / double-tap / pinch / swipe
-                // gestures and the PiP controller, even in audio-only mode.
-                VideoPlayerLayerView(
-                    player: engine.player,
-                    autoStartPiP: settings.autoStartPiP,
-                    keepsPlayingInBackground: settings.backgroundAudioEnabled,
-                    isPiPActive: Bindable(engine).isPiPActive,
-                    pipToggleToken: $pipToggleToken,
-                    onDoubleTapSeek: { delta in
-                        guard engine.isPlayerExpanded, !lastTapExpandedPlayer else { return }
-                        doubleTapSeek(by: delta)
-                    },
-                    onSingleTap: {
-                        lastTapExpandedPlayer = !engine.isPlayerExpanded
-                        if engine.isPlayerExpanded {
-                            withAnimation(.easeOut(duration: showControls ? 0.2 : 0.1)) { showControls.toggle() }
-                        } else {
-                            settle(expanded: true)
-                        }
-                    },
-                    fillsView: isFullscreen && settings.fullscreenZoomToFill,
-                    onPinchZoom: { zoomIn in
-                        if isFullscreen { settings.fullscreenZoomToFill = zoomIn }
-                    },
-                    onVerticalPan: handleVerticalPan,
-                    onHorizontalPan: isFullscreen || engine.isPlayerExpanded ? nil : handleMiniSwipe,
-                    cornerRadius: videoCornerRadius(geo.size)
-                )
-                .ignoresSafeArea(edges: isFullscreen ? .all : [])
-
-                if engine.activeQuality == .audioOnly, let thumb = engine.currentVideo?.thumbnailURL {
-                    CachedAsyncImage(url: thumb, targetPixelSize: 800) {
-                        Color.black
-                    }
-                    .overlay(.black.opacity(0.45))
-                    .overlay(
-                        Label("Audio-Only Mode", systemImage: "headphones")
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                    )
-                    .allowsHitTesting(false)
-                }
-
-                PlayerOverlayView(
-                    showControls: $showControls,
-                    pipToggleToken: $pipToggleToken,
-                    showChaptersSheet: $showChaptersSheet,
-                    onDismiss: { settle(expanded: false) },
-                    onSkip: { engine.skip(by: $0) }
-                )
-                .opacity(Double(max(0, 1 - collapse * 4)))
-                .allowsHitTesting(collapse == 0)
-
-                if !showControls, engine.isLoading || engine.isBuffering {
-                    ProgressView()
-                        .tint(.white)
-                        .scaleEffect(1.4)
-                        .opacity(Double(max(0, 1 - collapse * 4)))
-                        .allowsHitTesting(false)
-                }
-
-                if let seekFeedback {
-                    SeekFeedbackOverlay(feedback: seekFeedback)
-                        .ignoresSafeArea(edges: isFullscreen ? .all : [])
-                        .transition(.opacity)
-                }
-
-                // Mini player controls. Drawn at full-player size: the whole container is scaled down.
-                miniControls
-                    .clipShape(RoundedRectangle(cornerRadius: videoCornerRadius(geo.size), style: .continuous))
-                    .opacity(Double(max(0, collapse * 4 - 3)))
-                    .allowsHitTesting(collapse == 1)
-                    // The buttons cover part of the mini video: let a sideways drag on them swipe too.
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 12, coordinateSpace: .global)
-                            .onChanged { value in
-                                guard abs(value.translation.width) > abs(value.translation.height) || miniSwipeX != 0 else { return }
-                                handleMiniSwipe(.changed(translation: value.translation.width))
-                            }
-                            .onEnded { value in
-                                guard miniSwipeX != 0 else { return }
-                                handleMiniSwipe(.ended(translation: value.translation.width, velocity: value.velocity.width))
-                            },
-                        isEnabled: collapse == 1
-                    )
-            }
-            .frame(
-                width: isFullscreen ? geo.size.width : videoSize(geo.size).width,
-                height: isFullscreen ? geo.size.height : videoSize(geo.size).height
-            )
-            .scaleEffect(
-                isFullscreen ? 1 - min(0.12, fullscreenDrag / 1500) : 1 + min(0.06, -upDrag / 1000),
-                anchor: isFullscreen ? .center : .top
-            )
-            .scaleEffect(isFullscreen ? 1 : 1 - (1 - miniScale(geo.size)) * collapse, anchor: .topLeading)
-            .shadow(color: .black.opacity(0.35 * Double(collapse)), radius: 10, y: 4)
-            .offset(
-                x: isFullscreen ? 0 : collapse * miniOrigin(geo.size).x + miniSwipeX,
-                y: isFullscreen ? fullscreenDrag * 0.5 : collapse * miniOrigin(geo.size).y + miniDismissDrag
-            )
-            .opacity(Double(1 - min(1, max(miniDismissDrag / 160, miniSwipeX / miniSwipeFadeDistance(geo.size)))))
-            .zIndex(1)
+            videoContainer(size: geo.size)
 
             if !isFullscreen {
                 ScrollView {
@@ -569,6 +463,7 @@ public struct VideoDetailView: View {
             }
         }
         .onChange(of: engine.isPlayerExpanded) { _, expanded in settle(expanded: expanded) }
+        .onChange(of: engine.currentVideo?.id) { _, _ in showDescriptionExpanded = false }
         .onChange(of: isFullscreen) { _, _ in
             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                 upDrag = 0
@@ -618,6 +513,135 @@ public struct VideoDetailView: View {
     }
 
     // MARK: Layout
+
+    @ViewBuilder
+    private func videoContainer(size: CGSize) -> some View {
+        let cornerRadius = videoCornerRadius(size)
+        let frameSize = isFullscreen ? size : videoSize(size)
+        let dragScale: CGFloat = isFullscreen
+            ? 1 - min(0.12, fullscreenDrag / 1500)
+            : 1 + min(0.06, -upDrag / 1000)
+        let dragAnchor: UnitPoint = isFullscreen ? .center : .top
+        let collapseScale: CGFloat = isFullscreen ? 1 : 1 - (1 - miniScale(size)) * collapse
+        let miniPos = miniOrigin(size)
+        let offsetX: CGFloat = isFullscreen ? 0 : collapse * miniPos.x + miniSwipeX
+        let offsetY: CGFloat = isFullscreen ? fullscreenDrag * 0.5 : collapse * miniPos.y + miniDismissDrag
+        let fadeFraction = max(miniDismissDrag / 160, miniSwipeX / miniSwipeFadeDistance(size))
+        let containerOpacity = Double(1 - min(1, fadeFraction))
+
+        ZStack {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(.black)
+                .ignoresSafeArea(edges: isFullscreen ? .all : [])
+
+            playerLayer(cornerRadius: cornerRadius)
+
+            if engine.activeQuality == .audioOnly, let thumb = engine.currentVideo?.thumbnailURL {
+                CachedAsyncImage(url: thumb, targetPixelSize: 800) {
+                    Color.black
+                }
+                .overlay(.black.opacity(0.45))
+                .overlay(
+                    Label("Audio-Only Mode", systemImage: "headphones")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                )
+                .allowsHitTesting(false)
+            }
+
+            PlayerOverlayView(
+                showControls: $showControls,
+                pipToggleToken: $pipToggleToken,
+                showChaptersSheet: $showChaptersSheet,
+                onDismiss: { settle(expanded: false) },
+                onSkip: { engine.skip(by: $0) }
+            )
+            .opacity(Double(max(0, 1 - collapse * 4)))
+            .allowsHitTesting(collapse == 0)
+
+            if !showControls, engine.isLoading || engine.isBuffering {
+                ProgressView()
+                    .tint(.white)
+                    .scaleEffect(1.4)
+                    .opacity(Double(max(0, 1 - collapse * 4)))
+                    .allowsHitTesting(false)
+            }
+
+            if let seekFeedback {
+                SeekFeedbackOverlay(feedback: seekFeedback)
+                    .ignoresSafeArea(edges: isFullscreen ? .all : [])
+                    .transition(.opacity)
+            }
+
+            // Mini player controls. Drawn at full-player size: the whole container is scaled down.
+            miniControls
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .opacity(Double(max(0, collapse * 4 - 3)))
+                .allowsHitTesting(collapse == 1)
+                // The buttons cover part of the mini video: let a sideways drag on them swipe too.
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                        .onChanged { value in
+                            guard abs(value.translation.width) > abs(value.translation.height) || miniSwipeX != 0 else { return }
+                            handleMiniSwipe(.changed(translation: value.translation.width))
+                        }
+                        .onEnded { value in
+                            guard miniSwipeX != 0 else { return }
+                            handleMiniSwipe(.ended(translation: value.translation.width, velocity: value.velocity.width))
+                        },
+                    isEnabled: collapse == 1
+                )
+        }
+        .frame(width: frameSize.width, height: frameSize.height)
+        .scaleEffect(dragScale, anchor: dragAnchor)
+        .scaleEffect(collapseScale, anchor: .topLeading)
+        .shadow(color: .black.opacity(0.35 * Double(collapse)), radius: 10, y: 4)
+        .offset(x: offsetX, y: offsetY)
+        .opacity(containerOpacity)
+        .zIndex(1)
+    }
+
+    private func playerLayer(cornerRadius: CGFloat) -> some View {
+        let horizontalPan: (@MainActor (VideoPlayerLayerView.VerticalPanEvent) -> Void)?
+        if isFullscreen || engine.isPlayerExpanded {
+            horizontalPan = nil
+        } else {
+            horizontalPan = { handleMiniSwipe($0) }
+        }
+        // Always keep the player view mounted: it owns the tap / double-tap / pinch / swipe
+        // gestures and the PiP controller, even in audio-only mode.
+        return VideoPlayerLayerView(
+            player: engine.player,
+            autoStartPiP: settings.autoStartPiP,
+            keepsPlayingInBackground: settings.backgroundAudioEnabled,
+            isPiPActive: Bindable(engine).isPiPActive,
+            pipToggleToken: $pipToggleToken,
+            onDoubleTapSeek: handleVideoDoubleTap,
+            onSingleTap: handleVideoSingleTap,
+            fillsView: isFullscreen && settings.fullscreenZoomToFill,
+            onPinchZoom: { zoomIn in
+                if isFullscreen { settings.fullscreenZoomToFill = zoomIn }
+            },
+            onVerticalPan: handleVerticalPan,
+            onHorizontalPan: horizontalPan,
+            cornerRadius: cornerRadius
+        )
+        .ignoresSafeArea(edges: isFullscreen ? .all : [])
+    }
+
+    private func handleVideoDoubleTap(by delta: Double) {
+        guard engine.isPlayerExpanded, !lastTapExpandedPlayer else { return }
+        doubleTapSeek(by: delta)
+    }
+
+    private func handleVideoSingleTap() {
+        lastTapExpandedPlayer = !engine.isPlayerExpanded
+        if engine.isPlayerExpanded {
+            withAnimation(.easeOut(duration: showControls ? 0.2 : 0.1)) { showControls.toggle() }
+        } else {
+            settle(expanded: true)
+        }
+    }
 
     /// Wide landscape windows (iPad) show the related videos in a column beside the video.
     private func hasSidebar(_ size: CGSize) -> Bool {
@@ -945,17 +969,19 @@ public struct VideoDetailView: View {
     private func actionBar(_ video: VideoDetails) -> some View {
         let isDownloaded = downloadedItems.contains { $0.videoId == video.id }
         let activeProgress = downloads.activeDownloads[video.id]
+        let isInWatchLater = playlists.first(where: { $0.isSystemWatchLater })?.items.contains(where: { $0.videoId == video.id }) ?? false
 
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
                 Button {
-                    addToWatchLater(video.summary)
+                    toggleWatchLater(video.summary)
                 } label: {
-                    Label("Watch Later", systemImage: "clock")
+                    Label(isInWatchLater ? "Saved" : "Watch Later", systemImage: isInWatchLater ? "checkmark" : "clock")
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .background(Color(.secondarySystemFill), in: Capsule())
+                        .background(isInWatchLater ? Color.accentColor.opacity(0.2) : Color(.secondarySystemFill), in: Capsule())
+                        .foregroundStyle(isInWatchLater ? Color.accentColor : .primary)
                 }
 
                 Button {
@@ -969,47 +995,79 @@ public struct VideoDetailView: View {
                 }
 
                 // Download menu (Video or Audio Only)
-                if let progress = activeProgress {
-                    Button {
-                        downloads.cancelDownload(videoId: video.id)
-                    } label: {
-                        Label("\(Int(progress.progress * 100))% • Cancel", systemImage: "xmark.circle")
+                if !video.isLive {
+                    if let progress = activeProgress {
+                        Button {
+                            downloads.cancelDownload(videoId: video.id)
+                        } label: {
+                            Label("\(Int(progress.progress * 100))% • Cancel", systemImage: "xmark.circle")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color.accentColor.opacity(0.2), in: Capsule())
+                        }
+                    } else if isDownloaded {
+                        Label("Downloaded", systemImage: "checkmark.circle.fill")
                             .font(.caption.weight(.semibold))
+                            .foregroundStyle(.green)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background(Color.accentColor.opacity(0.2), in: Capsule())
-                    }
-                } else if isDownloaded {
-                    Label("Downloaded", systemImage: "checkmark.circle.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.green)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color.green.opacity(0.15), in: Capsule())
-                } else {
-                    Menu {
-                        Button {
-                            if let streams = engine.currentStreams {
-                                downloads.startDownload(video: video, streams: streams, kind: .video, modelContext: modelContext)
+                            .background(Color.green.opacity(0.15), in: Capsule())
+                    } else if let failure = downloads.failedDownloads[video.id] {
+                        Menu {
+                            Text(failure.message)
+                            Button {
+                                if let streams = engine.currentStreams {
+                                    downloads.startDownload(video: video, streams: streams, kind: .video, modelContext: modelContext)
+                                }
+                            } label: {
+                                Label("Retry Video Download", systemImage: "film")
+                            }
+                            .disabled(engine.currentStreams == nil)
+                            Button {
+                                if let streams = engine.currentStreams {
+                                    downloads.startDownload(video: video, streams: streams, kind: .audio, modelContext: modelContext)
+                                }
+                            } label: {
+                                Label("Retry Audio Download (M4A)", systemImage: "headphones")
+                            }
+                            .disabled(engine.currentStreams == nil)
+                            Button("Dismiss Error", role: .destructive) {
+                                downloads.dismissFailure(videoId: video.id)
                             }
                         } label: {
-                            Label("Download Video", systemImage: "film")
+                            Label("Download Failed", systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.red)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color.red.opacity(0.15), in: Capsule())
                         }
-                        Button {
-                            if let streams = engine.currentStreams {
-                                downloads.startDownload(video: video, streams: streams, kind: .audio, modelContext: modelContext)
+                    } else {
+                        Menu {
+                            Button {
+                                if let streams = engine.currentStreams {
+                                    downloads.startDownload(video: video, streams: streams, kind: .video, modelContext: modelContext)
+                                }
+                            } label: {
+                                Label("Download Video", systemImage: "film")
+                            }
+                            Button {
+                                if let streams = engine.currentStreams {
+                                    downloads.startDownload(video: video, streams: streams, kind: .audio, modelContext: modelContext)
+                                }
+                            } label: {
+                                Label("Download Audio Only (M4A)", systemImage: "headphones")
                             }
                         } label: {
-                            Label("Download Audio Only (M4A)", systemImage: "headphones")
+                            Label("Download", systemImage: "arrow.down.circle")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color(.secondarySystemFill), in: Capsule())
                         }
-                    } label: {
-                        Label("Download", systemImage: "arrow.down.circle")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color(.secondarySystemFill), in: Capsule())
+                        .disabled(engine.currentStreams == nil)
                     }
-                    .disabled(engine.currentStreams == nil)
                 }
 
                 ShareLink(item: video.summary.watchURL) {
@@ -1117,7 +1175,7 @@ public struct VideoDetailView: View {
         try? modelContext.save()
     }
 
-    private func addToWatchLater(_ video: VideoSummary) {
+    private func toggleWatchLater(_ video: VideoSummary) {
         let watchLater: LocalPlaylist
         if let existing = playlists.first(where: { $0.isSystemWatchLater }) {
             watchLater = existing
@@ -1125,18 +1183,23 @@ public struct VideoDetailView: View {
             watchLater = LocalPlaylist(name: "Watch Later", isSystemWatchLater: true)
             modelContext.insert(watchLater)
         }
-        guard !watchLater.items.contains(where: { $0.videoId == video.id }) else { return }
-        let item = PlaylistItem(
-            videoId: video.id,
-            title: video.title,
-            channelId: video.channelId,
-            channelName: video.channelName,
-            thumbnailURLString: video.bestThumbnailURL?.absoluteString,
-            durationSeconds: video.durationSeconds ?? 0,
-            sortOrder: watchLater.nextSortOrder,
-            playlist: watchLater
-        )
-        watchLater.items.append(item)
+        let existingItems = watchLater.items.filter { $0.videoId == video.id }
+        if !existingItems.isEmpty {
+            watchLater.items.removeAll { $0.videoId == video.id }
+            existingItems.forEach(modelContext.delete)
+        } else {
+            let item = PlaylistItem(
+                videoId: video.id,
+                title: video.title,
+                channelId: video.channelId,
+                channelName: video.channelName,
+                thumbnailURLString: video.bestThumbnailURL?.absoluteString,
+                durationSeconds: video.durationSeconds ?? 0,
+                sortOrder: watchLater.nextSortOrder,
+                playlist: watchLater
+            )
+            watchLater.items.append(item)
+        }
         try? modelContext.save()
     }
 }

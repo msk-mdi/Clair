@@ -52,10 +52,14 @@ struct CommentsTeaser: View {
             loadFailed = false
             await loadFirstPage()
         }
+        .onChange(of: video.id) { _, _ in
+            showSheet = false
+        }
         .sheet(isPresented: $showSheet) {
             if let token = video.commentsContinuation {
                 CommentsSheet(firstPageToken: token, initialPage: firstPage, countText: countText)
                     .environment(engine)
+                    .id(token)
             }
         }
     }
@@ -115,6 +119,7 @@ struct CommentsSheet: View {
     @State private var sort: CommentSort = .top
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var loadTask: Task<Void, Never>?
     /// Reply threads pushed on top of the comment list.
     @State private var path: [VideoComment] = []
 
@@ -140,7 +145,7 @@ struct CommentsSheet: View {
                 ForEach(comments) { comment in
                     CommentThreadRow(comment: comment) { path.append(comment) }
                         .onAppear {
-                            if comment.id == comments.last?.id { Task { await loadMore() } }
+                            if comment.id == comments.last?.id { startLoadMore() }
                         }
                 }
 
@@ -154,7 +159,7 @@ struct CommentsSheet: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Button("Retry") {
-                            Task { comments.isEmpty ? await reload(token: currentFirstToken) : await loadMore() }
+                            comments.isEmpty ? startReload(token: currentFirstToken) : startLoadMore()
                         }
                         .buttonStyle(.bordered)
                     }
@@ -190,28 +195,44 @@ struct CommentsSheet: View {
         .presentationDetents([.medium, .large])
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         .task {
-            if comments.isEmpty && nextToken == nil { await reload(token: firstPageToken) }
+            if comments.isEmpty && nextToken == nil { startReload(token: firstPageToken) }
         }
         .onChange(of: sort) { _, newSort in
             guard let token = sortTokens[newSort] else { return }
-            Task { await reload(token: token) }
+            startReload(token: token)
+        }
+        .onDisappear {
+            loadTask?.cancel()
         }
     }
 
     private var currentFirstToken: String { sortTokens[sort] ?? firstPageToken }
+
+    private func startReload(token: String) {
+        loadTask?.cancel()
+        loadTask = Task { await reload(token: token) }
+    }
+
+    private func startLoadMore() {
+        guard !isLoading, nextToken != nil else { return }
+        loadTask?.cancel()
+        loadTask = Task { await loadMore() }
+    }
 
     private func reload(token: String) async {
         comments = []
         nextToken = nil
         errorMessage = nil
         isLoading = true
-        defer { isLoading = false }
+        defer { if !Task.isCancelled { isLoading = false } }
         do {
             let page = try await engine.innerTube.fetchComments(continuation: token)
+            guard !Task.isCancelled else { return }
             comments = page.comments
             nextToken = page.continuationToken
             if !page.sortTokens.isEmpty { sortTokens = page.sortTokens }
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -220,13 +241,15 @@ struct CommentsSheet: View {
         guard !isLoading, let token = nextToken else { return }
         errorMessage = nil
         isLoading = true
-        defer { isLoading = false }
+        defer { if !Task.isCancelled { isLoading = false } }
         do {
             let page = try await engine.innerTube.fetchComments(continuation: token)
+            guard !Task.isCancelled else { return }
             let known = Set(comments.map(\.id))
             comments += page.comments.filter { !known.contains($0.id) }
             nextToken = page.continuationToken
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -449,15 +472,21 @@ enum CommentText {
             result[lower..<upper].link = url
         }
 
+        var linkRanges: [NSRange] = []
         linkDetector?.enumerateMatches(in: text, range: fullRange) { match, _, _ in
-            if let match, let url = match.url { apply(match.range, url: url) }
+            if let match, let url = match.url {
+                linkRanges.append(match.range)
+                apply(match.range, url: url)
+            }
         }
         timestampRegex?.enumerateMatches(in: text, range: fullRange) { match, _, _ in
             guard let match else { return }
+            guard !linkRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) else { return }
             let hours = match.range(at: 1).location == NSNotFound ? 0 : Int(ns.substring(with: match.range(at: 1))) ?? 0
             let minutes = Int(ns.substring(with: match.range(at: 2))) ?? 0
             let seconds = Int(ns.substring(with: match.range(at: 3))) ?? 0
-            guard seconds < 60, let url = URL(string: "\(seekScheme)://\(hours * 3600 + minutes * 60 + seconds)") else { return }
+            guard seconds < 60, hours == 0 || minutes < 60,
+                  let url = URL(string: "\(seekScheme)://\(hours * 3600 + minutes * 60 + seconds)") else { return }
             apply(match.range, url: url)
         }
         return result

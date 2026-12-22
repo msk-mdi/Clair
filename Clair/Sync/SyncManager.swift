@@ -224,6 +224,7 @@ public final class SyncManager {
 
     private static func saveBase(_ document: SyncDocument) throws {
         guard let url = baseURL else { return }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(document).write(to: url, options: .atomic)
     }
 

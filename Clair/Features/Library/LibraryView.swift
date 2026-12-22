@@ -295,7 +295,7 @@ struct DownloadsListView: View {
         List {
             if !downloads.activeDownloads.isEmpty {
                 Section("In Progress") {
-                    ForEach(Array(downloads.activeDownloads.values)) { active in
+                    ForEach(downloads.activeDownloads.values.sorted { ($0.title, $0.videoId) < ($1.title, $1.videoId) }) { active in
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Text(active.title)

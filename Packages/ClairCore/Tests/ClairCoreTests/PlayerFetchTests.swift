@@ -88,6 +88,72 @@ final class PlayerFetchTests: XCTestCase {
         XCTAssertTrue(StreamChunks.chunks(for: url, totalLength: 0).isEmpty)
     }
 
+    func testFetchPlayerStopsPromptlyWhenCancelledDuringFallbacks() async {
+        let requestCount = Counter()
+        let taskHolder = TaskHolder()
+        MockPlayerURLProtocol.handler = { request in
+            let url = request.url!.absoluteString
+            if url.contains("/visitor_id") { return (200, #"{"responseContext":{"visitorData":"VD1"}}"#) }
+            if url.contains("/player") {
+                if requestCount.next() == 1 {
+                    taskHolder.cancel()
+                }
+                return (200, #"{"playabilityStatus":{"status":"UNPLAYABLE","reason":"Nope"}}"#)
+            }
+            return (404, "")
+        }
+
+        let client = makeClient()
+        let task = Task { try await client.fetchPlayer(videoId: "vid") }
+        taskHolder.set(task)
+
+        do {
+            _ = try await task.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+            // Expected
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+        XCTAssertLessThanOrEqual(requestCount.current, 2, "Cancelled fetchPlayer must not exhaust fallback profiles")
+    }
+
+    func testFetchChannelVideosContinuationIssuesOnlyOneRequest() async throws {
+        let requestCount = Counter()
+        MockPlayerURLProtocol.handler = { _ in
+            _ = requestCount.next()
+            return (200, #"{"contents":{}}"#)
+        }
+        let page = try await makeClient().fetchChannelVideos(channelId: "UCtest", continuation: "CONT_1")
+        XCTAssertTrue(page.videos.isEmpty)
+        XCTAssertEqual(requestCount.current, 1)
+
+        MockPlayerURLProtocol.handler = { _ in
+            _ = requestCount.next()
+            return (500, "")
+        }
+        do {
+            _ = try await makeClient().fetchChannelVideos(channelId: "UCtest", continuation: "CONT_2")
+            XCTFail("Expected error")
+        } catch {
+            XCTAssertEqual(requestCount.current, 2)
+        }
+    }
+
+    func testFetchDiscoverFeedSearchFallbackDropsSearchContinuationToken() async throws {
+        MockPlayerURLProtocol.handler = { request in
+            let url = request.url!.absoluteString
+            if url.contains("/browse") { return (400, "") }
+            if url.contains("/search") {
+                return (200, #"{"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[{"videoRenderer":{"videoId":"v1","title":{"simpleText":"Doc"}}},{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"SEARCH_TOKEN"}}}}]}}]}}}}}"#)
+            }
+            return (404, "")
+        }
+        let page = try await makeClient().fetchDiscoverFeed()
+        XCTAssertEqual(page.videos.map(\.id), ["v1"])
+        XCTAssertNil(page.continuationToken)
+    }
+
     // MARK: - Helpers
 
     private func makeClient() -> InnerTubeClient {
@@ -108,10 +174,36 @@ final class PlayerFetchTests: XCTestCase {
 private final class Counter: @unchecked Sendable {
     private let lock = NSLock()
     private var value = 0
+    var current: Int {
+        lock.lock(); defer { lock.unlock() }
+        return value
+    }
     func next() -> Int {
         lock.lock(); defer { lock.unlock() }
         value += 1
         return value
+    }
+}
+
+private final class TaskHolder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<(VideoDetails, PlaybackStreams), Error>?
+    private var cancelled = false
+
+    func set(_ task: Task<(VideoDetails, PlaybackStreams), Error>) {
+        lock.lock()
+        self.task = task
+        let shouldCancel = cancelled
+        lock.unlock()
+        if shouldCancel { task.cancel() }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let target = task
+        lock.unlock()
+        target?.cancel()
     }
 }
 

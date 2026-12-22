@@ -503,6 +503,7 @@ final class ClairCoreTests: XCTestCase {
 
         let state = MockURLProtocolState()
         MockRSSURLProtocol.handler = { request in
+            state.recordCachePolicy(request.cachePolicy)
             let count = state.increment()
             if count == 1 {
                 let response = HTTPURLResponse(
@@ -544,6 +545,7 @@ final class ClairCoreTests: XCTestCase {
         XCTAssertEqual(third.map(\.id), ["cachedVid1"])
         XCTAssertEqual(state.requestCount, 2)
         XCTAssertEqual(state.lastIfNoneMatch, "\"v1-etag\"")
+        XCTAssertEqual(state.lastCachePolicy, .reloadIgnoringLocalCacheData)
     }
 
     func testSponsorBlockPrefixLengths() {
@@ -557,6 +559,7 @@ private final class MockURLProtocolState: @unchecked Sendable {
     private let lock = NSLock()
     private var _requestCount = 0
     private var _lastIfNoneMatch: String?
+    private var _lastCachePolicy: URLRequest.CachePolicy?
 
     var requestCount: Int {
         lock.lock(); defer { lock.unlock() }
@@ -568,6 +571,11 @@ private final class MockURLProtocolState: @unchecked Sendable {
         return _lastIfNoneMatch
     }
 
+    var lastCachePolicy: URLRequest.CachePolicy? {
+        lock.lock(); defer { lock.unlock() }
+        return _lastCachePolicy
+    }
+
     func increment() -> Int {
         lock.lock(); defer { lock.unlock() }
         _requestCount += 1
@@ -577,6 +585,11 @@ private final class MockURLProtocolState: @unchecked Sendable {
     func recordIfNoneMatch(_ value: String?) {
         lock.lock(); defer { lock.unlock() }
         _lastIfNoneMatch = value
+    }
+
+    func recordCachePolicy(_ value: URLRequest.CachePolicy) {
+        lock.lock(); defer { lock.unlock() }
+        _lastCachePolicy = value
     }
 }
 
