@@ -41,6 +41,7 @@ struct ClairApp: App {
                 .onAppear {
                     playerEngine.settings = settings
                     playerEngine.modelContext = modelContainer.mainContext
+                    downloadManager.attach(modelContainer.mainContext)
                     ensureWatchLaterPlaylist(in: modelContainer.mainContext)
                 }
         }

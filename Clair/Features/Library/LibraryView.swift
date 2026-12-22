@@ -282,6 +282,8 @@ struct DownloadsListView: View {
     @Environment(DownloadManager.self) private var downloads
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \DownloadedItem.downloadedAt, order: .reverse) private var items: [DownloadedItem]
+    @State private var unlistedFiles = UnlistedFiles()
+    @State private var showDeleteUnlisted = false
 
     var body: some View {
         List {
@@ -298,6 +300,26 @@ struct DownloadsListView: View {
                                     .font(.caption)
                             }
                             ProgressView(value: active.progress)
+                        }
+                    }
+                }
+            }
+
+            if !downloads.failedDownloads.isEmpty {
+                Section("Failed") {
+                    ForEach(downloads.failedDownloads.values.sorted { $0.title < $1.title }) { failure in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(failure.title)
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+                                Label(failure.message, systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            }
+                            Spacer()
+                            Button("Dismiss") { downloads.dismissFailure(videoId: failure.videoId) }
+                                .font(.caption)
                         }
                     }
                 }
@@ -349,8 +371,28 @@ struct DownloadsListView: View {
                     }
                 }
             }
+
+            if !unlistedFiles.urls.isEmpty {
+                Section {
+                    Button("Delete Unlisted Files", role: .destructive) { showDeleteUnlisted = true }
+                } footer: {
+                    Text("\(unlistedFiles.urls.count) leftover from earlier downloads, using \(ByteCountFormatter.string(fromByteCount: unlistedFiles.totalBytes, countStyle: .file)). Not in the list above.")
+                }
+            }
         }
         .navigationTitle("Downloads")
+        .task(id: downloads.activeDownloads.count) {
+            downloads.attach(modelContext)
+            unlistedFiles = await downloads.findUnlistedFiles()
+        }
+        .confirmationDialog("Delete the unlisted files? This can't be undone.", isPresented: $showDeleteUnlisted, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                Task {
+                    await downloads.deleteUnlistedFiles(unlistedFiles)
+                    unlistedFiles = await downloads.findUnlistedFiles()
+                }
+            }
+        }
     }
 }
 

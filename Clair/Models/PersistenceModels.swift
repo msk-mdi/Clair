@@ -173,6 +173,8 @@ public final class DownloadedItem {
     public var channelId: String
     public var channelName: String
     public var durationSeconds: Int
+    /// `~/...` from the home folder, or, for older downloads, a path in Application Support.
+    /// Never absolute: the container moves when the app is updated.
     public var localRelativePath: String
     public var mediaKindRaw: String
     public var qualityLabel: String
@@ -217,6 +219,22 @@ public final class DownloadedItem {
     private static let appSupportURL: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
 
     public var localFileURL: URL? {
-        Self.appSupportURL?.appendingPathComponent(localRelativePath)
+        Self.fileURL(forStoredPath: localRelativePath)
+    }
+
+    static func fileURL(forStoredPath path: String) -> URL? {
+        if path.hasPrefix("~/") {
+            return URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent(String(path.dropFirst(2)))
+        }
+        return appSupportURL?.appendingPathComponent(path)
+    }
+
+    /// The `~/...` form of a file in the app's container; nil outside of it.
+    static func storedPath(for url: URL) -> String? {
+        // Looks for the container's own folder rather than a prefix: iOS gives the same place
+        // as `/var/...`, `/private/var/...` or, for HLS downloads, `/.nofollow/...`.
+        let container = "/" + URL(fileURLWithPath: NSHomeDirectory()).lastPathComponent + "/"
+        guard let range = url.path.range(of: container) else { return nil }
+        return "~/" + url.path[range.upperBound...]
     }
 }
