@@ -40,13 +40,19 @@ public final class ImageCache: @unchecked Sendable {
             return existing
         }
 
-        lock.lock()
-        if let existingTask = inFlight[key] {
-            lock.unlock()
-            return await existingTask.value
+        let task = lock.withLock { () -> Task<UIImage?, Never> in
+            if let existing = inFlight[key] { return existing }
+            let task = makeLoadTask(url: url, key: key, targetPixelSize: targetPixelSize)
+            inFlight[key] = task
+            return task
         }
+        let result = await task.value
+        lock.withLock { _ = inFlight.removeValue(forKey: key) }
+        return result
+    }
 
-        let task = Task<UIImage?, Never>(priority: .userInitiated) { [weak self] in
+    private func makeLoadTask(url: URL, key: String, targetPixelSize: CGFloat?) -> Task<UIImage?, Never> {
+        Task<UIImage?, Never>(priority: .userInitiated) { [weak self] in
             var request = URLRequest(url: url)
             request.cachePolicy = .returnCacheDataElseLoad
             request.timeoutInterval = 15
@@ -62,14 +68,6 @@ public final class ImageCache: @unchecked Sendable {
             self?.cache.setObject(decoded, forKey: key as NSString, cost: Self.estimatedCost(of: decoded))
             return decoded
         }
-        inFlight[key] = task
-        lock.unlock()
-
-        let result = await task.value
-        lock.lock()
-        inFlight.removeValue(forKey: key)
-        lock.unlock()
-        return result
     }
 
     private func cacheKey(for url: URL, targetPixelSize: CGFloat?) -> String {

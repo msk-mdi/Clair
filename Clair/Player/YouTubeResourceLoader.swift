@@ -253,24 +253,31 @@ public final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegat
     }
 
     private func fetchTotalLengthViaHEAD() async -> Int64? {
-        lock.lock()
-        if let existing = cachedContentLength {
-            lock.unlock()
-            return existing
+        let (known, task) = lock.withLock { () -> (Int64?, Task<Int64?, Never>?) in
+            if let cachedContentLength { return (cachedContentLength, nil) }
+            let task = inFlightHeadTask ?? makeHeadTask()
+            inFlightHeadTask = task
+            return (nil, task)
         }
-        if let existingTask = inFlightHeadTask {
-            lock.unlock()
-            return await existingTask.value
+        guard let task else { return known }
+
+        let result = await task.value
+        lock.withLock {
+            if inFlightHeadTask == task { inFlightHeadTask = nil }
+            if let result { cachedContentLength = result }
         }
-        let task = Task<Int64?, Never> { [weak self] in
-            guard let self else { return nil }
-            var request = URLRequest(url: self.originalURL)
+        return result
+    }
+
+    private func makeHeadTask() -> Task<Int64?, Never> {
+        Task { [originalURL, userAgent, session] in
+            var request = URLRequest(url: originalURL)
             request.httpMethod = "HEAD"
             request.timeoutInterval = 15
-            if let userAgent = self.userAgent, !userAgent.isEmpty {
+            if let userAgent, !userAgent.isEmpty {
                 request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
             }
-            guard let (_, response) = try? await self.session.data(for: request),
+            guard let (_, response) = try? await session.data(for: request),
                   let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode),
                   http.expectedContentLength > 0 else {
@@ -279,19 +286,6 @@ public final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegat
             }
             return http.expectedContentLength
         }
-        inFlightHeadTask = task
-        lock.unlock()
-
-        let result = await task.value
-        lock.lock()
-        if inFlightHeadTask == task {
-            inFlightHeadTask = nil
-        }
-        if let result {
-            cachedContentLength = result
-        }
-        lock.unlock()
-        return result
     }
 
     private func parseContentRangeTotal(from response: HTTPURLResponse) -> Int64? {

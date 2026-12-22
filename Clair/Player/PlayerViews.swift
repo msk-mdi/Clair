@@ -86,6 +86,11 @@ public struct VideoScrubberBar: View {
     }
 }
 
+/// e.g. "1x", "1.25x".
+func speedLabel(_ speed: Float) -> String {
+    "\(speed.formatted(.number.precision(.fractionLength(0...2))))x"
+}
+
 // MARK: - Player Overlay Controls
 
 public struct PlayerOverlayView: View {
@@ -162,12 +167,12 @@ public struct PlayerOverlayView: View {
                                 }
                             }
 
-                            Menu("Speed (\(String(format: "%.2gx", engine.playbackSpeed)))") {
+                            Menu("Speed (\(speedLabel(engine.playbackSpeed)))") {
                                 ForEach(speeds, id: \.self) { speed in
                                     Button {
                                         engine.setPlaybackSpeed(speed)
                                     } label: {
-                                        let label = String(format: "%.2gx", speed)
+                                        let label = speedLabel(speed)
                                         if engine.playbackSpeed == speed {
                                             Label(label, systemImage: "checkmark")
                                         } else {
@@ -1128,12 +1133,17 @@ public struct VideoDetailView: View {
             channelName: video.channelName,
             thumbnailURLString: video.bestThumbnailURL?.absoluteString,
             durationSeconds: video.durationSeconds ?? 0,
-            sortOrder: watchLater.items.count,
+            sortOrder: watchLater.nextSortOrder,
             playlist: watchLater
         )
         watchLater.items.append(item)
         try? modelContext.save()
     }
+}
+
+private extension LocalPlaylist {
+    /// Not `items.count`: after deletions that can be lower than an existing item's order.
+    var nextSortOrder: Int { (items.map(\.sortOrder).max() ?? -1) + 1 }
 }
 
 // MARK: - Playlist Picker Sheet
@@ -1195,7 +1205,9 @@ public struct PlaylistPickerSheet: View {
 
     private func toggle(playlist: LocalPlaylist, contains: Bool) {
         if contains {
+            let removed = playlist.items.filter { $0.videoId == video.id }
             playlist.items.removeAll { $0.videoId == video.id }
+            removed.forEach(modelContext.delete)
         } else {
             let item = PlaylistItem(
                 videoId: video.id,
@@ -1204,7 +1216,7 @@ public struct PlaylistPickerSheet: View {
                 channelName: video.channelName,
                 thumbnailURLString: video.bestThumbnailURL?.absoluteString,
                 durationSeconds: video.durationSeconds ?? 0,
-                sortOrder: playlist.items.count,
+                sortOrder: playlist.nextSortOrder,
                 playlist: playlist
             )
             playlist.items.append(item)

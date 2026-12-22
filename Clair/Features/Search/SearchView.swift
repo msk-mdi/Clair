@@ -14,6 +14,7 @@ public struct SearchView: View {
     @State private var isLoading = false
     @State private var isLoadingMore = false
     @State private var errorMessage: String?
+    @State private var searchTask: Task<Void, Never>?
 
     public init() {}
 
@@ -39,7 +40,7 @@ public struct SearchView: View {
                     .padding(.horizontal)
                     .padding(.vertical, 6)
                     .onChange(of: selectedFilter) { _, _ in
-                        Task { await performSearch() }
+                        startSearch()
                     }
                 }
 
@@ -54,7 +55,7 @@ public struct SearchView: View {
                     } description: {
                         Text(error)
                     } actions: {
-                        Button("Retry") { Task { await performSearch() } }
+                        Button("Retry") { startSearch() }
                             .buttonStyle(.borderedProminent)
                     }
                 } else {
@@ -107,7 +108,16 @@ public struct SearchView: View {
             .navigationTitle("Search")
             .searchable(text: $query, prompt: "Search videos or channels")
             .onSubmit(of: .search) {
-                Task { await performSearch() }
+                startSearch()
+            }
+            .onChange(of: query) { _, newQuery in
+                // Clearing the field brings the recent searches back.
+                guard newQuery.isEmpty else { return }
+                searchTask?.cancel()
+                items = []
+                continuationToken = nil
+                errorMessage = nil
+                isLoading = false
             }
         }
     }
@@ -126,7 +136,7 @@ public struct SearchView: View {
                     ForEach(settings.recentSearches, id: \.self) { recent in
                         Button {
                             query = recent
-                            Task { await performSearch() }
+                            startSearch()
                         } label: {
                             Label(recent, systemImage: "clock.arrow.circlepath")
                                 .foregroundStyle(.primary)
@@ -144,19 +154,29 @@ public struct SearchView: View {
         }
     }
 
+    /// Replaces any search still running, so a slow older one can't overwrite newer results.
+    private func startSearch() {
+        searchTask?.cancel()
+        searchTask = Task { await performSearch() }
+    }
+
     private func performSearch() async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         settings.recordSearch(trimmed)
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer { if !Task.isCancelled { isLoading = false } }
 
         do {
             let page = try await engine.innerTube.search(query: trimmed, filter: selectedFilter)
+            guard !Task.isCancelled else { return }
             items = page.items
             continuationToken = page.continuationToken
         } catch {
+            guard !Task.isCancelled else { return }
+            items = []
+            continuationToken = nil
             errorMessage = error.localizedDescription
         }
     }
@@ -166,7 +186,10 @@ public struct SearchView: View {
         isLoadingMore = true
         defer { isLoadingMore = false }
         if let page = try? await engine.innerTube.search(query: query, filter: selectedFilter, continuation: token) {
-            items.append(contentsOf: page.items)
+            // A new search started meanwhile.
+            guard continuationToken == token else { return }
+            let known = Set(items.map(\.id))
+            items.append(contentsOf: page.items.filter { !known.contains($0.id) })
             continuationToken = page.continuationToken
         }
     }

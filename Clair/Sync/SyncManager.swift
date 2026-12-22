@@ -91,14 +91,21 @@ public final class SyncManager {
         guard isEnabled else { return }
         retryTask?.cancel()
         retriesLeft = 0
-        var taskID = UIBackgroundTaskIdentifier.invalid
-        let end = {
-            guard taskID != .invalid else { return }
-            UIApplication.shared.endBackgroundTask(taskID)
-            taskID = .invalid
-        }
-        taskID = UIApplication.shared.beginBackgroundTask(withName: "Library sync", expirationHandler: end)
+        let background = BackgroundTask()
+        let end: @MainActor @Sendable () -> Void = { background.end() }
+        background.id = UIApplication.shared.beginBackgroundTask(withName: "Library sync", expirationHandler: end)
         start(downloadTimeout: 3, completion: end)
+    }
+
+    @MainActor
+    private final class BackgroundTask {
+        var id = UIBackgroundTaskIdentifier.invalid
+
+        func end() {
+            guard id != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(id)
+            id = .invalid
+        }
     }
 
     private func start(downloadTimeout: TimeInterval, completion: (() -> Void)? = nil) {

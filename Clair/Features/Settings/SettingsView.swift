@@ -14,6 +14,8 @@ public struct SettingsView: View {
 
     @State private var showImporter = false
     @State private var statusAlert: String?
+    @State private var confirmClearHistory = false
+    @State private var confirmDeleteDownloads = false
 
     private let speedOptions: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
@@ -33,7 +35,7 @@ public struct SettingsView: View {
 
                     Picker("Default Speed", selection: $bindableSettings.defaultPlaybackSpeed) {
                         ForEach(speedOptions, id: \.self) { speed in
-                            Text(String(format: "%.2gx", speed)).tag(speed)
+                            Text(speedLabel(speed)).tag(speed)
                         }
                     }
 
@@ -98,18 +100,30 @@ public struct SettingsView: View {
 
                 Section {
                     Button("Clear Watch History (\(history.count))", role: .destructive) {
-                        for entry in history { modelContext.delete(entry) }
-                        try? modelContext.save()
-                        statusAlert = "Watch history cleared."
+                        confirmClearHistory = true
                     }
                     .disabled(history.isEmpty)
+                    .confirmationDialog("Clear your watch history?", isPresented: $confirmClearHistory, titleVisibility: .visible) {
+                        Button("Clear Watch History", role: .destructive) {
+                            for entry in history { modelContext.delete(entry) }
+                            try? modelContext.save()
+                            statusAlert = "Watch history cleared."
+                        }
+                    } message: {
+                        Text("If sync is on, it is cleared on your other devices too.")
+                    }
 
                     let totalBytes = DownloadManager.totalStorageBytes(for: downloadedItems)
                     Button("Delete All Downloads (\(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)))", role: .destructive) {
-                        downloads.deleteAllDownloads(downloadedItems, in: modelContext)
-                        statusAlert = "All offline downloads deleted."
+                        confirmDeleteDownloads = true
                     }
                     .disabled(downloadedItems.isEmpty)
+                    .confirmationDialog("Delete all downloads?", isPresented: $confirmDeleteDownloads, titleVisibility: .visible) {
+                        Button("Delete All Downloads", role: .destructive) {
+                            downloads.deleteAllDownloads(downloadedItems, in: modelContext)
+                            statusAlert = "All offline downloads deleted."
+                        }
+                    }
                 } header: {
                     Text("Storage & Data")
                 } footer: {

@@ -17,6 +17,7 @@ public struct ChannelDetailView: View {
     @State private var videos: [VideoSummary] = []
     @State private var continuationToken: String?
     @State private var isLoading = false
+    @State private var isLoadingMore = false
     @State private var errorMessage: String?
 
     public init(channelId: String, fallbackChannel: ChannelSummary? = nil) {
@@ -112,6 +113,7 @@ public struct ChannelDetailView: View {
                                 Task { await loadMore() }
                             }
                             .buttonStyle(.bordered)
+                            .disabled(isLoadingMore)
                             .padding(.vertical, 8)
                         }
                     }
@@ -145,9 +147,12 @@ public struct ChannelDetailView: View {
     }
 
     private func loadMore() async {
-        guard let token = continuationToken else { return }
+        guard let token = continuationToken, !isLoadingMore else { return }
+        isLoadingMore = true
+        defer { isLoadingMore = false }
         if let page = try? await engine.innerTube.fetchChannelVideos(channelId: channelId, continuation: token) {
-            videos.append(contentsOf: page.videos)
+            let known = Set(videos.map(\.id))
+            videos.append(contentsOf: page.videos.filter { !known.contains($0.id) })
             continuationToken = page.continuationToken
         }
     }
