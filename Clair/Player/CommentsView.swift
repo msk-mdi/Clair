@@ -3,14 +3,14 @@ import ClairCore
 
 // MARK: - Teaser card on the video page
 
-/// Compact "Comments · 2.4M" card with the top comment. Tapping it opens the full comments sheet.
+/// Compact "Comments · 2.4M" card with the top comment. Tapping it opens the full comments panel.
 struct CommentsTeaser: View {
     let video: VideoDetails
+    let onOpen: (OpenComments) -> Void
 
     @Environment(PlayerEngine.self) private var engine
     @State private var firstPage: CommentsPage?
     @State private var loadFailed = false
-    @State private var showSheet = false
 
     private var countText: String? { video.commentCountText ?? firstPage?.totalCountText }
 
@@ -18,8 +18,8 @@ struct CommentsTeaser: View {
         Button {
             if firstPage == nil && loadFailed {
                 Task { await loadFirstPage() }
-            } else {
-                showSheet = true
+            } else if let token = video.commentsContinuation {
+                onOpen(OpenComments(token: token, firstPage: firstPage, countText: countText))
             }
         } label: {
             VStack(alignment: .leading, spacing: 8) {
@@ -51,16 +51,6 @@ struct CommentsTeaser: View {
             firstPage = nil
             loadFailed = false
             await loadFirstPage()
-        }
-        .onChange(of: video.id) { _, _ in
-            showSheet = false
-        }
-        .sheet(isPresented: $showSheet) {
-            if let token = video.commentsContinuation {
-                CommentsSheet(firstPageToken: token, initialPage: firstPage, countText: countText)
-                    .environment(engine)
-                    .id(token)
-            }
         }
     }
 
@@ -104,14 +94,22 @@ struct CommentsTeaser: View {
     }
 }
 
-// MARK: - Full comments sheet
+// MARK: - Full comments panel
 
-struct CommentsSheet: View {
+/// What the comments panel starts from.
+struct OpenComments {
+    let token: String
+    let firstPage: CommentsPage?
+    let countText: String?
+}
+
+/// All comments. Part of the video page rather than a sheet, so it never covers the video.
+struct CommentsPanel: View {
     let firstPageToken: String
     let countText: String?
+    let onClose: () -> Void
 
     @Environment(PlayerEngine.self) private var engine
-    @Environment(\.dismiss) private var dismiss
 
     @State private var comments: [VideoComment]
     @State private var nextToken: String?
@@ -123,9 +121,11 @@ struct CommentsSheet: View {
     /// Reply threads pushed on top of the comment list.
     @State private var path: [VideoComment] = []
 
-    init(firstPageToken: String, initialPage: CommentsPage?, countText: String?) {
-        self.firstPageToken = firstPageToken
-        self.countText = countText ?? initialPage?.totalCountText
+    init(_ comments: OpenComments, onClose: @escaping () -> Void) {
+        let initialPage = comments.firstPage
+        self.firstPageToken = comments.token
+        self.countText = comments.countText ?? initialPage?.totalCountText
+        self.onClose = onClose
         _comments = State(initialValue: initialPage?.comments ?? [])
         _nextToken = State(initialValue: initialPage?.continuationToken)
         _sortTokens = State(initialValue: initialPage?.sortTokens ?? [:])
@@ -177,11 +177,11 @@ struct CommentsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                    CloseCommentsButton(action: onClose)
                 }
             }
             .navigationDestination(for: VideoComment.self) { parent in
-                CommentRepliesView(parent: parent, onDone: { dismiss() })
+                CommentRepliesView(parent: parent, onClose: onClose)
             }
         }
         .environment(\.openURL, OpenURLAction { url in
@@ -192,8 +192,6 @@ struct CommentsSheet: View {
             }
             return .systemAction
         })
-        .presentationDetents([.medium, .large])
-        .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         .task {
             if comments.isEmpty && nextToken == nil { startReload(token: firstPageToken) }
         }
@@ -255,6 +253,15 @@ struct CommentsSheet: View {
     }
 }
 
+private struct CloseCommentsButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button("Close comments", systemImage: "xmark", action: action)
+            .labelStyle(.iconOnly)
+    }
+}
+
 // MARK: - Rows
 
 /// A top-level comment with a "N replies" button that opens its thread.
@@ -290,7 +297,7 @@ private struct CommentThreadRow: View {
 /// One reply thread: the parent comment on top, then its replies, loading more as you scroll.
 private struct CommentRepliesView: View {
     let parent: VideoComment
-    let onDone: () -> Void
+    let onClose: () -> Void
 
     @Environment(PlayerEngine.self) private var engine
     @State private var replies: [VideoComment] = []
@@ -350,7 +357,7 @@ private struct CommentRepliesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Done", action: onDone)
+                CloseCommentsButton(action: onClose)
             }
         }
         .task {

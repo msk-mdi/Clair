@@ -183,6 +183,17 @@ public struct PlayerOverlayView: View {
                                 }
                             }
 
+                            if !engine.subtitleTracks.isEmpty {
+                                Picker("Subtitles (\(engine.selectedSubtitle?.name ?? "Off"))", selection: Binding(
+                                    get: { engine.selectedSubtitle?.id },
+                                    set: { id in engine.selectSubtitle(engine.subtitleTracks.first { $0.id == id }) }
+                                )) {
+                                    Text("Off").tag(Int?.none)
+                                    ForEach(engine.subtitleTracks) { Text($0.name).tag(Int?.some($0.id)) }
+                                }
+                                .pickerStyle(.menu)
+                            }
+
                             if let chapters = engine.currentVideo?.chapters, !chapters.isEmpty {
                                 Button {
                                     showChaptersSheet = true
@@ -198,6 +209,7 @@ public struct PlayerOverlayView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.top, 8)
+                    .allowsHitTesting(buttonsAcceptTaps)
 
                     Spacer()
 
@@ -210,17 +222,15 @@ public struct PlayerOverlayView: View {
                             SkipButtonLabel(isForward: false, taps: backSkipTaps)
                         }
                         .buttonStyle(NoDimButtonStyle())
+                        .allowsHitTesting(buttonsAcceptTaps)
 
                         if engine.isLoading {
                             ProgressView()
                                 .tint(.white)
                                 .scaleEffect(1.4)
                         } else {
-                            Button { engine.togglePlayPause() } label: {
-                                Image(systemName: engine.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                                    .font(.system(size: 54))
-                                    .foregroundStyle(.white)
-                            }
+                            // Always accepts taps: nobody double-taps the center to seek.
+                            PlayPauseButton(playIcon: "play.circle.fill", pauseIcon: "pause.circle.fill", font: .system(size: 54))
                         }
 
                         Button {
@@ -230,6 +240,7 @@ public struct PlayerOverlayView: View {
                             SkipButtonLabel(isForward: true, taps: forwardSkipTaps)
                         }
                         .buttonStyle(NoDimButtonStyle())
+                        .allowsHitTesting(buttonsAcceptTaps)
                     }
 
                     Spacer()
@@ -238,8 +249,8 @@ public struct PlayerOverlayView: View {
                     PlayerTimelineBar(showChaptersSheet: $showChaptersSheet)
                         .padding(.horizontal, 14)
                         .padding(.bottom, 8)
+                        .allowsHitTesting(buttonsAcceptTaps)
                 }
-                .allowsHitTesting(buttonsAcceptTaps)
             }
 
             // Floating SponsorBlock Manual Skip Pill or Auto-Skip Undo Toast
@@ -374,6 +385,8 @@ public struct VideoDetailView: View {
     @State private var showChaptersSheet = false
     @State private var showDescriptionExpanded = false
     @State private var showPlaylistPicker = false
+    /// Set while the comments panel is open.
+    @State private var openComments: OpenComments?
     /// 0 = full player, 1 = mini video floating in the bottom-right corner. Follows the finger while
     /// dragging, and is animated to 0 or 1 on release.
     @State private var collapse: CGFloat = 0
@@ -426,6 +439,10 @@ public struct VideoDetailView: View {
                     .padding()
                 }
                 .frame(width: videoSize(geo.size).width)
+                .accessibilityHidden(openComments != nil && !hasSidebar(geo.size))
+                .overlay {
+                    if !hasSidebar(geo.size) { commentsPanel }
+                }
                 // The page slides down and fades while the video shrinks into the corner.
                 .opacity(Double(max(0, 1 - collapse * 2.2)) * (1 - Double(min(0.4, -upDrag / 150))))
                 .offset(y: collapse * geo.size.height * 0.35)
@@ -436,6 +453,8 @@ public struct VideoDetailView: View {
         .overlay(alignment: .topTrailing) {
             if !isFullscreen, hasSidebar(geo.size) {
                 sidebar
+                    .accessibilityHidden(openComments != nil)
+                    .overlay { commentsPanel }
                     .frame(width: sidebarWidth(geo.size))
                     .opacity(Double(max(0, 1 - collapse * 2.2)))
                     .offset(x: collapse * 80)
@@ -463,7 +482,10 @@ public struct VideoDetailView: View {
             }
         }
         .onChange(of: engine.isPlayerExpanded) { _, expanded in settle(expanded: expanded) }
-        .onChange(of: engine.currentVideo?.id) { _, _ in showDescriptionExpanded = false }
+        .onChange(of: engine.currentVideo?.id) { _, _ in
+            showDescriptionExpanded = false
+            openComments = nil
+        }
         .onChange(of: isFullscreen) { _, _ in
             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                 upDrag = 0
@@ -660,6 +682,19 @@ public struct VideoDetailView: View {
         return CGSize(width: width, height: horizontalSizeClass == .regular ? min(height, size.height * 0.7) : height)
     }
 
+    /// Covers the page below the video, or the sidebar in wide windows: the video stays visible.
+    @ViewBuilder
+    private var commentsPanel: some View {
+        if let openComments {
+            CommentsPanel(openComments) {
+                withAnimation(.easeOut(duration: 0.2)) { self.openComments = nil }
+            }
+            .id(openComments.token)
+            .background(Color(.systemBackground))
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
     private var sidebar: some View {
         ScrollView {
             Group {
@@ -718,13 +753,7 @@ public struct VideoDetailView: View {
             LinearGradient(colors: [.black.opacity(0.45), .clear, .black.opacity(0.3)], startPoint: .top, endPoint: .bottom)
                 .allowsHitTesting(false)
 
-            Button { engine.togglePlayPause() } label: {
-                Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 52, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(30)
-                    .contentShape(Rectangle())
-            }
+            PlayPauseButton(playIcon: "play.fill", pauseIcon: "pause.fill", font: .system(size: 52, weight: .semibold), padding: 30)
 
             VStack {
                 HStack {
@@ -880,7 +909,9 @@ public struct VideoDetailView: View {
         }
 
         if !video.isLive {
-            CommentsTeaser(video: video)
+            CommentsTeaser(video: video) { comments in
+                withAnimation(.easeOut(duration: 0.25)) { openComments = comments }
+            }
         }
 
         if showsRelated, !video.relatedVideos.isEmpty {
@@ -1018,7 +1049,7 @@ public struct VideoDetailView: View {
                             Text(failure.message)
                             Button {
                                 if let streams = engine.currentStreams {
-                                    downloads.startDownload(video: video, streams: streams, kind: .video, modelContext: modelContext)
+                                    downloads.startDownload(video: video, streams: streams, kind: .video, options: settings.downloadOptions, modelContext: modelContext)
                                 }
                             } label: {
                                 Label("Retry Video Download", systemImage: "film")
@@ -1026,7 +1057,7 @@ public struct VideoDetailView: View {
                             .disabled(engine.currentStreams == nil)
                             Button {
                                 if let streams = engine.currentStreams {
-                                    downloads.startDownload(video: video, streams: streams, kind: .audio, modelContext: modelContext)
+                                    downloads.startDownload(video: video, streams: streams, kind: .audio, options: settings.downloadOptions, modelContext: modelContext)
                                 }
                             } label: {
                                 Label("Retry Audio Download (M4A)", systemImage: "headphones")
@@ -1047,14 +1078,14 @@ public struct VideoDetailView: View {
                         Menu {
                             Button {
                                 if let streams = engine.currentStreams {
-                                    downloads.startDownload(video: video, streams: streams, kind: .video, modelContext: modelContext)
+                                    downloads.startDownload(video: video, streams: streams, kind: .video, options: settings.downloadOptions, modelContext: modelContext)
                                 }
                             } label: {
-                                Label("Download Video", systemImage: "film")
+                                Label("Download Video (\(settings.downloadQuality.downloadLabel))", systemImage: "film")
                             }
                             Button {
                                 if let streams = engine.currentStreams {
-                                    downloads.startDownload(video: video, streams: streams, kind: .audio, modelContext: modelContext)
+                                    downloads.startDownload(video: video, streams: streams, kind: .audio, options: settings.downloadOptions, modelContext: modelContext)
                                 }
                             } label: {
                                 Label("Download Audio Only (M4A)", systemImage: "headphones")
@@ -1285,6 +1316,41 @@ public struct PlaylistPickerSheet: View {
             playlist.items.append(item)
         }
         try? modelContext.save()
+    }
+}
+
+// MARK: - Play/pause button
+
+/// Its own view, so a tap redraws only the icon and not the whole player.
+struct PlayPauseButton: View {
+    let playIcon: String
+    let pauseIcon: String
+    let font: Font
+    var padding: CGFloat = 0
+
+    @Environment(PlayerEngine.self) private var engine
+
+    var body: some View {
+        Button { engine.togglePlayPause() } label: {
+            Image(systemName: engine.isPlaying ? pauseIcon : playIcon)
+                .font(font)
+                .foregroundStyle(.white)
+                .contentTransition(.identity)
+                .animation(nil, value: engine.isPlaying)
+                .padding(padding)
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel(engine.isPlaying ? "Pause" : "Play")
+    }
+}
+
+/// Shrinks as soon as the finger lands. The default style fades back in after the tap, which looks like a delay.
+private struct PressScaleButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(Rectangle())
+            .scaleEffect(configuration.isPressed ? 0.88 : 1)
+            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
     }
 }
 

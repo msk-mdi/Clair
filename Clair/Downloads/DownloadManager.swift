@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 import AVFoundation
+import Network
 import OSLog
 import os
 import ClairCore
@@ -12,6 +13,14 @@ public struct ActiveDownloadProgress: Identifiable, Sendable {
     public let videoId: String
     public let title: String
     public var progress: Double
+}
+
+/// The user's download settings, as they were when a download started.
+public struct DownloadOptions: Codable, Sendable {
+    /// e.g. 1080; nil for the best available.
+    public var maxQuality: Int?
+    public var subtitleLanguage: String?
+    public var allowsCellular = true
 }
 
 /// A download that failed, shown in the downloads list until dismissed.
@@ -43,12 +52,15 @@ public final class DownloadManager: NSObject {
     private var hlsTasks: [String: URLSessionTask] = [:]
     /// Cancelled or failed HLS downloads (by download ID), whose partial file goes once iOS is done with it.
     private var discardedHLS: [String: URL?] = [:]
+    /// What interrupted HLS downloads (by download ID) had saved at the last interruption.
+    private var hlsInterruptions: [String: HLSInterruption] = [:]
     /// True until the tasks left by the previous launch are matched with `pending`.
     private var isReconnecting = true
     private var tasksFailedWhileReconnecting: Set<Int> = []
     private var finishing: Set<String> = []
     private var repairing: Set<String> = []
     private var busyCount = 0
+    private let networkMonitor = NWPathMonitor()
     private nonisolated let lastReportedProgress = OSAllocatedUnfairLock(initialState: [String: Double]())
 
     private static weak var current: DownloadManager?
@@ -59,7 +71,7 @@ public final class DownloadManager: NSObject {
         let downloadId: String
         let video: VideoDetails
         let kind: DownloadedMediaKind
-        let qualityLabel: String
+        var qualityLabel: String
         let isHLS: Bool
         let url: URL
         let userAgent: String?
@@ -70,8 +82,16 @@ public final class DownloadManager: NSObject {
         var isComplete = false
         /// Set once M4A duration repair has finished (optional for older `pending.json` compatibility).
         var isRepaired: Bool?
+        /// Optional for older `pending.json` compatibility.
+        var options: DownloadOptions?
 
         var fileURL: URL? { storedPath.flatMap(DownloadedItem.fileURL(forStoredPath:)) }
+    }
+
+    private struct HLSInterruption {
+        var savedBytes: Int64 = 0
+        /// Interruptions in a row that brought nothing new.
+        var fruitless = 0
     }
 
     private struct SavedState: Codable {
@@ -85,6 +105,7 @@ public final class DownloadManager: NSObject {
         let id: String
         let chunks: [StreamChunks.Chunk]
         let userAgent: String?
+        let allowsCellular: Bool
         let totalLength: Int64
         var tasks: [Int: URLSessionTask] = [:]
         var savedParts: Set<Int> = []
@@ -92,10 +113,11 @@ public final class DownloadManager: NSObject {
         var retries = 0
         var isAssembling = false
 
-        init(id: String, chunks: [StreamChunks.Chunk], userAgent: String?) {
+        init(id: String, chunks: [StreamChunks.Chunk], userAgent: String?, allowsCellular: Bool) {
             self.id = id
             self.chunks = chunks
             self.userAgent = userAgent
+            self.allowsCellular = allowsCellular
             self.totalLength = chunks.reduce(0) { $0 + $1.length }
             self.receivedBytes = Array(repeating: 0, count: chunks.count)
         }
@@ -146,6 +168,7 @@ public final class DownloadManager: NSObject {
     public override init() {
         super.init()
         Self.current = self
+        networkMonitor.start(queue: .global(qos: .utility))
         // Before the sessions exist: they report what happened while the app was away as soon as they do.
         restoreState()
 
@@ -177,34 +200,39 @@ public final class DownloadManager: NSObject {
         video: VideoDetails,
         streams: PlaybackStreams,
         kind: DownloadedMediaKind,
+        options: DownloadOptions,
         modelContext: ModelContext
     ) {
         guard activeDownloads[video.id] == nil else { return }
         attach(modelContext)
         failedDownloads.removeValue(forKey: video.id)
+        if !options.allowsCellular, networkMonitor.currentPath.usesInterfaceType(.cellular) {
+            // Otherwise it would sit at 0% without a reason.
+            reportFailure(video: video, message: "Connect to Wi-Fi, or allow downloads over cellular in Settings.")
+            return
+        }
 
         if kind == .audio {
             guard let audioStream = streams.bestAudioStream else {
                 reportFailure(video: video, message: "This video has no separate audio to download.")
                 return
             }
-            let record = makeRecord(video: video, kind: .audio, qualityLabel: "Audio (M4A)", url: audioStream.url, userAgent: streams.userAgent)
+            let record = makeRecord(video: video, kind: .audio, qualityLabel: "Audio (M4A)", url: audioStream.url, userAgent: streams.userAgent, options: options)
             register(record)
             startFileDownload(record)
             return
         }
 
-        // Video download: prefer HLS AVAssetDownloadTask for HD, fallback to progressive MP4
+        // Video download: prefer HLS AVAssetDownloadTask (every quality, subtitles), fallback to progressive MP4
         if let hlsURL = streams.hlsManifestURL {
-            let record = makeRecord(video: video, kind: .video, qualityLabel: "HD Video", url: hlsURL, userAgent: streams.userAgent, isHLS: true)
-            if startHLSDownload(record) {
-                register(record)
-                return
-            }
+            let record = makeRecord(video: video, kind: .video, qualityLabel: "Video", url: hlsURL, userAgent: streams.userAgent, options: options, isHLS: true)
+            register(record)
+            startHLSDownload(record)
+            return
         }
 
         if let progressive = streams.bestProgressiveStream {
-            let record = makeRecord(video: video, kind: .video, qualityLabel: progressive.qualityLabel ?? "MP4", url: progressive.url, userAgent: streams.userAgent)
+            let record = makeRecord(video: video, kind: .video, qualityLabel: progressive.qualityLabel ?? "MP4", url: progressive.url, userAgent: streams.userAgent, options: options)
             register(record)
             startFileDownload(record)
             return
@@ -218,6 +246,7 @@ public final class DownloadManager: NSObject {
         qualityLabel: String,
         url: URL,
         userAgent: String?,
+        options: DownloadOptions,
         isHLS: Bool = false
     ) -> PendingDownload {
         // Only what `DownloadedItem` needs: the full details hold the description and related videos.
@@ -236,7 +265,8 @@ public final class DownloadManager: NSObject {
             qualityLabel: qualityLabel,
             isHLS: isHLS,
             url: url,
-            userAgent: userAgent
+            userAgent: userAgent,
+            options: options
         )
     }
 
@@ -246,17 +276,75 @@ public final class DownloadManager: NSObject {
         saveState()
     }
 
-    private func startHLSDownload(_ record: PendingDownload) -> Bool {
-        guard let task = hlsSession.makeAssetDownloadTask(
-            asset: AVURLAsset(url: record.url),
-            assetTitle: record.video.title,
-            assetArtworkData: nil,
-            options: [AVAssetDownloadTaskMinimumRequiredMediaBitrateKey: 2_500_000]
-        ) else { return false }
-        task.taskDescription = HLSReference(videoId: record.video.id, downloadId: record.downloadId).description
-        hlsTasks[record.video.id] = task
-        task.resume()
-        return true
+    /// `partial` is the unfinished `.movpkg` to complete, if any.
+    private func startHLSDownload(_ record: PendingDownload, resuming partial: URL? = nil, after delay: Duration = .zero) {
+        let videoId = record.video.id
+        // Between two rounds in the background, iOS must not suspend the app before the next one starts.
+        beginWork()
+        Task {
+            defer { endWork() }
+            do {
+                try await Task.sleep(for: delay)
+                let configuration = try await Self.hlsConfiguration(for: record, source: partial ?? record.url)
+                // Cancelled, or already restarted, while the manifest was being read.
+                guard pending[videoId]?.downloadId == record.downloadId, hlsTasks[videoId] == nil else { return }
+                let task = hlsSession.makeAssetDownloadTask(downloadConfiguration: configuration)
+                task.taskDescription = HLSReference(videoId: videoId, downloadId: record.downloadId).description
+                hlsTasks[videoId] = task
+                task.resume()
+            } catch {
+                guard pending[videoId]?.downloadId == record.downloadId, hlsTasks[videoId] == nil else { return }
+                fail(videoId: videoId, message: error.localizedDescription)
+            }
+        }
+    }
+
+    /// Picks the variant, the original audio and the subtitles to download.
+    private static func hlsConfiguration(for record: PendingDownload, source: URL) async throws -> AVAssetDownloadConfiguration {
+        let options = record.options ?? DownloadOptions(maxQuality: 1080)
+        let asset = AVURLAsset(url: source, options: [AVURLAssetAllowsCellularAccessKey: options.allowsCellular])
+        let (variants, preferredSelection) = try await asset.load(.variants, .preferredMediaSelection)
+        let sizes = VideoQuality.downloadOrder(variants.compactMap { $0.videoAttributes?.presentationSize }, maxQuality: options.maxQuality)
+
+        let configuration = AVAssetDownloadConfiguration(asset: asset, title: record.video.title)
+        let content = configuration.primaryContentConfiguration
+        // Predicates rather than the variants themselves: iOS then skips those this device can't play (VP9),
+        // and moves on to the next one. Each matches a single variant, so a resumed download keeps the same one.
+        content.variantQualifiers = sizes.flatMap { size in
+            variants
+                .filter { $0.videoAttributes?.presentationSize == size }
+                .sorted { (Self.isH264($0) ? 1 : 0, $0.peakBitRate ?? 0) > (Self.isH264($1) ? 1 : 0, $1.peakBitRate ?? 0) }
+                .map { variant in
+                    var conditions = [
+                        AVAssetVariantQualifier.predicate(forPresentationWidth: size.width, operatorType: .equalTo),
+                        AVAssetVariantQualifier.predicate(forPresentationHeight: size.height, operatorType: .equalTo)
+                    ]
+                    if let bitRate = variant.peakBitRate {
+                        conditions.append(NSPredicate(format: "peakBitRate BETWEEN {%f, %f}", bitRate - 1, bitRate + 1))
+                    }
+                    return AVAssetVariantQualifier(predicate: NSCompoundPredicate(andPredicateWithSubpredicates: conditions))
+                }
+        }
+
+        if let selection = preferredSelection.mutableCopy() as? AVMutableMediaSelection {
+            // Not the device's language: the player uses the default track, which has to be in the file.
+            if let audio = try await asset.loadMediaSelectionGroup(for: .audible), let original = audio.defaultOption {
+                selection.select(original, in: audio)
+            }
+            if let subtitles = try await asset.loadMediaSelectionGroup(for: .legible) {
+                let match = options.subtitleLanguage.flatMap { language in
+                    SubtitleLanguages.bestMatch(for: language, in: subtitles.options.map { $0.extendedLanguageTag ?? "" })
+                }
+                selection.select(match.map { subtitles.options[$0] }, in: subtitles)
+            }
+            content.mediaSelections = [selection]
+        }
+        configuration.auxiliaryContentConfigurations = []
+        return configuration
+    }
+
+    private static func isH264(_ variant: AVAssetVariant) -> Bool {
+        variant.videoAttributes?.codecTypes.contains(kCMVideoCodecType_H264) ?? false
     }
 
     private func startFileDownload(_ record: PendingDownload) {
@@ -281,7 +369,7 @@ public final class DownloadManager: NSObject {
     private func makeFileDownload(_ record: PendingDownload, totalLength: Int64) -> FileDownload? {
         let chunks = StreamChunks.chunks(for: record.url, totalLength: totalLength)
         guard !chunks.isEmpty else { return nil }
-        let download = FileDownload(id: record.downloadId, chunks: chunks, userAgent: record.userAgent)
+        let download = FileDownload(id: record.downloadId, chunks: chunks, userAgent: record.userAgent, allowsCellular: record.options?.allowsCellular ?? true)
         fileDownloads[record.video.id] = download
         return download
     }
@@ -291,6 +379,7 @@ public final class DownloadManager: NSObject {
         if let userAgent = download.userAgent {
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         }
+        request.allowsCellularAccess = download.allowsCellular
         let task = urlSession.downloadTask(with: request)
         task.taskDescription = ref.description
         download.tasks[ref.index] = task
@@ -407,10 +496,10 @@ public final class DownloadManager: NSObject {
         let videoId = record.video.id
         if let partial = record.fileURL { Self.removeInBackground([partial]) }
         pending[videoId]?.storedPath = nil
+        hlsInterruptions.removeValue(forKey: record.downloadId)
+        activeDownloads[videoId]?.progress = 0
         saveState()
-        if !startHLSDownload(record) {
-            fail(videoId: videoId, message: "The download could not be resumed.")
-        }
+        startHLSDownload(record)
     }
 
     // MARK: - Chunks
@@ -620,9 +709,10 @@ public final class DownloadManager: NSObject {
     }
 
     private func forget(videoId: String) {
-        pending.removeValue(forKey: videoId)
+        let record = pending.removeValue(forKey: videoId)
         fileDownloads.removeValue(forKey: videoId)
         hlsTasks.removeValue(forKey: videoId)
+        if let record { hlsInterruptions.removeValue(forKey: record.downloadId) }
         activeDownloads.removeValue(forKey: videoId)
         clearReportedProgress(for: videoId)
     }
@@ -678,6 +768,12 @@ public final class DownloadManager: NSObject {
         }
     }
 
+    private func hlsVariantChosen(_ ref: HLSReference, quality: Int) {
+        guard pending[ref.videoId]?.downloadId == ref.downloadId else { return }
+        pending[ref.videoId]?.qualityLabel = "\(quality)p"
+        saveState()
+    }
+
     private func hlsEnded(_ ref: HLSReference, taskId: Int, error: Error?) {
         if let partial = discardedHLS.removeValue(forKey: ref.downloadId) {
             if let partial { Self.removeInBackground([partial]) }
@@ -692,7 +788,7 @@ public final class DownloadManager: NSObject {
                 if !isReconnecting { restartHLS(record) }
                 return
             }
-            fail(videoId: ref.videoId, message: error.localizedDescription)
+            resumeHLS(record, after: error)
             return
         }
         guard record.storedPath != nil else {
@@ -702,6 +798,34 @@ public final class DownloadManager: NSObject {
         pending[ref.videoId]?.isComplete = true
         saveState()
         listFinishedDownload(videoId: ref.videoId)
+    }
+
+    /// YouTube refuses a stream (HTTP 401) after about 100 segments in quick succession, and iOS fetches them as
+    /// fast as it can: anything over a few minutes gets interrupted, often several times. The limit lifts right
+    /// away, so this completes the partial file for as long as each round adds to it.
+    private func resumeHLS(_ record: PendingDownload, after error: Error) {
+        let videoId = record.video.id
+        let isCancellation = [NSURLErrorCancelled, NSUserCancelledError].contains((error as NSError).code)
+        guard !isCancellation, let partial = record.fileURL else {
+            fail(videoId: videoId, message: error.localizedDescription)
+            return
+        }
+        beginWork()
+        Task {
+            defer { endWork() }
+            let savedBytes = await Task.detached(priority: .utility) { Self.directorySize(at: partial) }.value
+            guard pending[videoId]?.downloadId == record.downloadId, hlsTasks[videoId] == nil else { return }
+            var interruption = hlsInterruptions[record.downloadId] ?? HLSInterruption()
+            interruption.fruitless = savedBytes > interruption.savedBytes ? 0 : interruption.fruitless + 1
+            interruption.savedBytes = max(savedBytes, interruption.savedBytes)
+            hlsInterruptions[record.downloadId] = interruption
+            guard interruption.fruitless < 3 else {
+                fail(videoId: videoId, message: error.localizedDescription)
+                return
+            }
+            downloadLogger.notice("Resuming a download with \(savedBytes) bytes saved: \(error.localizedDescription, privacy: .public)")
+            startHLSDownload(record, resuming: partial, after: .seconds(1 + 4 * interruption.fruitless))
+        }
     }
 
     // MARK: - Background launches
@@ -965,8 +1089,20 @@ extension DownloadManager: AVAssetDownloadDelegate {
         guard shouldPublishProgress(progress, for: ref.videoId) else { return }
         Task { @MainActor in
             guard self.pending[ref.videoId]?.downloadId == ref.downloadId else { return }
-            self.activeDownloads[ref.videoId]?.progress = progress
+            // A resumed download may first report less than what it already has.
+            let shown = self.activeDownloads[ref.videoId]?.progress ?? 0
+            self.activeDownloads[ref.videoId]?.progress = max(shown, progress)
         }
+    }
+
+    nonisolated public func urlSession(
+        _ session: URLSession,
+        assetDownloadTask: AVAssetDownloadTask,
+        willDownloadVariants variants: [AVAssetVariant]
+    ) {
+        guard let ref = HLSReference(assetDownloadTask.taskDescription),
+              let quality = variants.compactMap({ $0.videoAttributes?.presentationSize }).map(VideoQuality.quality(of:)).max() else { return }
+        Task { @MainActor in self.hlsVariantChosen(ref, quality: quality) }
     }
 
     /// The asset must stay at `location`: iOS manages it there.

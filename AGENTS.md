@@ -30,6 +30,7 @@ ytb-noads-ios/
 │   │       ├── ChannelRSSClient.swift        # Concurrent Atom XML subscription feed aggregator
 │   │       ├── SponsorBlockClient.swift      # CryptoKit SHA-256 4-char prefix lookup
 │   │       ├── ReturnDislikeClient.swift     # Return YouTube Dislike API client
+│   │       ├── DownloadChoices.swift         # Download quality order, subtitle language matching
 │   │       ├── StreamChunks.swift            # Splits file downloads into full-speed `&range=` chunks
 │       └── TakeoutImporter.swift         # Google Takeout CSV + OPML import/export
 │   └── Tests/ClairCoreTests/ClairCoreTests.swift
@@ -111,6 +112,8 @@ Do **not** regress these hard-won YouTube InnerTube and `AVPlayer` fixes:
    - A composition **hides loading errors**: after a 403 the item never fails, `timeControlStatus` stays `.playing` and the clock advances over a black or frozen picture. So `YouTubeResourceLoader` reports failed chunks through `onChunkFailure`, and `PlayerEngine` fetches new streams before the playhead gets there. Stalls over 15 s and failed items recover the same way, 3 times at most before showing an error.
    - **Download throttling**: a plain GET, or a single range well over 10 MB, runs at ~32 KB/s. `DownloadManager` therefore fetches files as 10 MB `&range=` chunks (`StreamChunks`) and joins them. YouTube's M4A files also declare twice their real duration, so audio downloads are re-wrapped (`repairDuration`).
    - **HLS downloads stay where iOS puts them**: Apple forbids moving the `.movpkg`. `localRelativePath` stores them as `~/...`. Unfinished downloads are in `ClairDownloads/pending.json` and are reconnected at launch. HLS downloads fail in unsigned simulator builds: use `CODE_SIGN_IDENTITY=-` instead of `CODE_SIGNING_ALLOWED=NO`.
+   - **HLS download choices** (quality, subtitles) go through `AVAssetDownloadConfiguration`. Variants are picked with size and bitrate predicates, not by passing the variant: iOS then skips the VP9 ones a device can't play. Select the default audio track explicitly, since the player uses it and iOS would save the device's language instead. Subtitles only exist in HLS streams, not in the progressive fallback.
+   - **HLS rate limit**: googlevideo answers `HTTP 401` (`CoreMediaErrorDomain -16840`) after ~100 segments of a stream in quick succession, and `AVAssetDownloadTask` can't be slowed down. So videos over a few minutes get interrupted. `resumeHLS` starts a new task on the partial `.movpkg` and gives up only after 3 rounds in a row that saved nothing new.
    - Never fall back from video to audio-only: it looks like a black screen. For the same reason, an audio-only download only plays from the Downloads list.
    - Dubbed videos list one audio track per language: use `isDefaultAudio` (`bestAudioStream` does).
    - Live now is `videoDetails.isLive`; `isLiveContent` stays true after a livestream ends.
@@ -126,6 +129,8 @@ Do **not** regress these hard-won YouTube InnerTube and `AVPlayer` fixes:
 4. **AVFoundation & SwiftUI Rules**:
    - `AVPlayer` cannot decode `video/webm` (`AVFoundationErrorDomain -11828 / -12847`). Always filter `PlaybackStreams` strictly to HLS or `video/mp4` (`avc1`).
    - Configure `AVAudioSession` off `@MainActor` (e.g., `DispatchQueue.global(qos: .userInitiated).async`) to avoid main-thread hang warnings. Activate it only when playback starts: it stops other apps' audio.
+   - `pause()` / `play()` set `isPlaying` first. Saving the history refreshes every `@Query` list on the main thread, so `pause()` does it 300 ms later: otherwise the button changes late.
+   - Comments open in a panel below the video (or in the iPad sidebar), never in a sheet: a sheet covers the video.
    - `PlayerEngine` must not save progress before `canSaveProgress`, nor trust the player's clock while `pendingSeekTime` is set: both would overwrite the resume position with 0.
    - Deduplicate chapters extracted from `engagementPanels` by start time (`Int(startSeconds)`) because YouTube includes chapter lists multiple times in `/next` responses.
 

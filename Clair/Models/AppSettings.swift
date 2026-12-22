@@ -28,6 +28,13 @@ public enum VideoQualityPreference: String, CaseIterable, Identifiable, Codable,
     }
 }
 
+extension VideoQualityPreference {
+    /// The qualities offered for video downloads.
+    static let downloadCases = allCases.filter { $0 != .audioOnly }
+
+    var downloadLabel: String { self == .auto ? "Best Available" : rawValue }
+}
+
 @MainActor
 @Observable
 public final class AppSettings {
@@ -70,6 +77,27 @@ public final class AppSettings {
         didSet { defaults.set(returnYouTubeDislikeEnabled, forKey: Keys.returnYouTubeDislikeEnabled) }
     }
 
+    public var downloadQuality: VideoQualityPreference {
+        didSet { defaults.set(downloadQuality.rawValue, forKey: Keys.downloadQuality) }
+    }
+
+    /// Language code of the subtitles saved with video downloads; nil for none.
+    public var downloadSubtitleLanguage: String? {
+        didSet { defaults.set(downloadSubtitleLanguage, forKey: Keys.downloadSubtitleLanguage) }
+    }
+
+    public var downloadOverCellular: Bool {
+        didSet { defaults.set(downloadOverCellular, forKey: Keys.downloadOverCellular) }
+    }
+
+    public var downloadOptions: DownloadOptions {
+        DownloadOptions(
+            maxQuality: downloadQuality.maxHeight,
+            subtitleLanguage: downloadSubtitleLanguage,
+            allowsCellular: downloadOverCellular
+        )
+    }
+
     public var recentSearches: [String] {
         didSet { defaults.set(recentSearches, forKey: Keys.recentSearches) }
     }
@@ -84,6 +112,9 @@ public final class AppSettings {
         static let sponsorBlockEnabled = "clair.sponsorBlockEnabled"
         static let sponsorBlockActions = "clair.sponsorBlockActions"
         static let returnYouTubeDislikeEnabled = "clair.returnYouTubeDislikeEnabled"
+        static let downloadQuality = "clair.downloadQuality"
+        static let downloadSubtitleLanguage = "clair.downloadSubtitleLanguage"
+        static let downloadOverCellular = "clair.downloadOverCellular"
         static let recentSearches = "clair.recentSearches"
     }
 
@@ -98,6 +129,9 @@ public final class AppSettings {
         self.backgroundAudioEnabled = defaults.object(forKey: Keys.backgroundAudioEnabled) as? Bool ?? true
         self.sponsorBlockEnabled = defaults.object(forKey: Keys.sponsorBlockEnabled) as? Bool ?? true
         self.returnYouTubeDislikeEnabled = defaults.object(forKey: Keys.returnYouTubeDislikeEnabled) as? Bool ?? true
+        self.downloadQuality = defaults.string(forKey: Keys.downloadQuality).flatMap(VideoQualityPreference.init(rawValue:)) ?? .p1080
+        self.downloadSubtitleLanguage = defaults.string(forKey: Keys.downloadSubtitleLanguage)
+        self.downloadOverCellular = defaults.object(forKey: Keys.downloadOverCellular) as? Bool ?? true
         self.recentSearches = defaults.stringArray(forKey: Keys.recentSearches) ?? []
 
         var actions: [SponsorCategory: SponsorAction] = [:]

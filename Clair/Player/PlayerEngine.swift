@@ -8,6 +8,13 @@ import ClairCore
 
 private let playerLogger = Logger(subsystem: "com.clair.Clair", category: "PlayerEngine")
 
+/// A subtitle track of the current video.
+public struct SubtitleTrack: Identifiable, Equatable, Sendable {
+    public let id: Int
+    public let name: String
+    public let languageTag: String?
+}
+
 public struct SponsorSkipToast: Identifiable, Equatable {
     public let id = UUID()
     public let category: SponsorCategory
@@ -45,6 +52,9 @@ public final class PlayerEngine {
     public var isPiPActive: Bool = false
     public var activeQuality: VideoQualityPreference = .auto
     public var playbackSpeed: Float = 1.0
+    /// Subtitles the current stream or download comes with (HLS only).
+    public private(set) var subtitleTracks: [SubtitleTrack] = []
+    public private(set) var selectedSubtitle: SubtitleTrack?
 
     // SponsorBlock & RYD state
     public var sponsorSegments: [SponsorSegment] = []
@@ -81,7 +91,10 @@ public final class PlayerEngine {
     /// Position the current item still has to seek to. Until it gets there, its own clock (at 0) is ignored.
     private var pendingSeekTime: Double?
     private var cachedHistoryEntry: WatchHistoryEntry?
+    private var subtitleGroup: AVMediaSelectionGroup?
+    private var subtitleOptions: [AVMediaSelectionOption] = []
     private var loadTask: Task<Void, Never>?
+    private var pauseSaveTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
     private var artworkImage: UIImage?
     private var playbackEndObserver: NSObjectProtocol?
@@ -277,6 +290,37 @@ public final class PlayerEngine {
         startPlayback(streams: streams, quality: quality, seekTo: savedTime, autoPlay: wasPlaying)
     }
 
+    /// nil turns subtitles off.
+    public func selectSubtitle(_ track: SubtitleTrack?) {
+        guard let subtitleGroup, let item = player.currentItem else { return }
+        item.select(track.map { subtitleOptions[$0.id] }, in: subtitleGroup)
+        selectedSubtitle = track
+    }
+
+    /// Lists the subtitles of an item that just became ready. A download shows its own straight away; a new
+    /// stream of the same video (other quality, recovery) keeps the ones chosen.
+    private func loadSubtitles(of item: AVPlayerItem, generation: Int) async {
+        let group = try? await item.asset.loadMediaSelectionGroup(for: .legible)
+        guard playbackGeneration == generation, item === player.currentItem else { return }
+        var options = group?.options.filter { !$0.hasMediaCharacteristic(.containsOnlyForcedSubtitles) } ?? []
+        if isPlayingOffline, let group {
+            // The others are listed in the manifest but were not downloaded.
+            let saved = (item.asset as? AVURLAsset)?.assetCache?.mediaSelectionOptions(in: group) ?? []
+            options = options.filter(saved.contains)
+        }
+        let previous = selectedSubtitle
+        subtitleGroup = group
+        subtitleOptions = options
+        subtitleTracks = options.enumerated().map { index, option in
+            SubtitleTrack(id: index, name: option.displayName, languageTag: option.extendedLanguageTag)
+        }
+        if let previous {
+            selectSubtitle(subtitleTracks.first { $0.name == previous.name && $0.languageTag == previous.languageTag })
+        } else if isPlayingOffline {
+            selectSubtitle(subtitleTracks.first)
+        }
+    }
+
     public func setPlaybackSpeed(_ speed: Float) {
         playbackSpeed = speed
         player.defaultRate = speed
@@ -287,6 +331,10 @@ public final class PlayerEngine {
     }
 
     public func play() {
+        // First, so the button changes at once.
+        wantsToPlay = true
+        isPlaying = true
+        pauseSaveTask?.cancel()
         if let item = player.currentItem, item.duration.seconds.isFinite, item.duration.seconds > 0,
            item.currentTime().seconds >= item.duration.seconds - 0.25 {
             // Finished: playing from the end would do nothing.
@@ -297,18 +345,23 @@ public final class PlayerEngine {
         player.defaultRate = playbackSpeed
         player.play()
         player.rate = playbackSpeed
-        wantsToPlay = true
-        isPlaying = true
         updateNowPlayingInfo()
     }
 
     public func pause() {
-        player.pause()
         wantsToPlay = false
         resumesAfterInterruption = false
         isPlaying = false
-        saveWatchHistory(force: true)
+        player.pause()
         updateNowPlayingInfo()
+        // Saving refreshes every list that shows the history, on the main thread: doing it now would hold
+        // back the button's change.
+        pauseSaveTask?.cancel()
+        pauseSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            self?.saveWatchHistory(force: true)
+        }
     }
 
     public func togglePlayPause() {
@@ -385,9 +438,17 @@ public final class PlayerEngine {
         artworkImage = nil
         lastHistorySaveTime = 0
         cachedHistoryEntry = nil
+        clearSubtitles()
+        selectedSubtitle = nil
         wantsToPlay = false
         isBuffering = false
         recoveryAttempts = 0
+    }
+
+    private func clearSubtitles() {
+        subtitleTracks = []
+        subtitleOptions = []
+        subtitleGroup = nil
     }
 
     /// One way of feeding a video to AVPlayer, tried in order until one reaches `readyToPlay`.
@@ -458,6 +519,7 @@ public final class PlayerEngine {
         let generation = playbackGeneration
         wantsToPlay = autoPlay
         pendingSeekTime = seekTo.flatMap { $0 > 1 ? $0 : nil }
+        clearSubtitles()
         startStallMonitor(generation: generation)
 
         let tryNext: @MainActor @Sendable () -> Void = { [weak self] in
@@ -581,6 +643,7 @@ public final class PlayerEngine {
                     }
                 } else if observedItem.status == .readyToPlay {
                     playerLogger.notice("AVPlayerItem readyToPlay")
+                    if !wasReady { Task { await self.loadSubtitles(of: observedItem, generation: generation) } }
                     wasReady = true
                     self.errorMessage = nil
                     self.finishPendingSeek(generation: generation)
@@ -791,8 +854,11 @@ public final class PlayerEngine {
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
+                guard let self else { return }
+                // `pause()` may still be waiting to save, and iOS is about to suspend the app.
+                self.saveWatchHistory(force: true)
                 // iOS pauses videos by itself, but not files or streams with sound only.
-                guard let self, !self.keepsPlayingInBackground, self.activeQuality == .audioOnly, self.isPlaying else { return }
+                guard !self.keepsPlayingInBackground, self.activeQuality == .audioOnly, self.isPlaying else { return }
                 self.pause()
             }
         })

@@ -44,6 +44,30 @@ public struct SettingsView: View {
                     Toggle("Fill Screen in Fullscreen", isOn: $bindableSettings.fullscreenZoomToFill)
                 }
 
+                Section {
+                    Picker("Video Quality", selection: $bindableSettings.downloadQuality) {
+                        ForEach(VideoQualityPreference.downloadCases) { q in
+                            Text(q.downloadLabel).tag(q)
+                        }
+                    }
+
+                    Picker("Subtitles", selection: $bindableSettings.downloadSubtitleLanguage) {
+                        Text("Off").tag(String?.none)
+                        ForEach(SubtitleLanguages.choices(
+                            preferred: Locale.preferredLanguages,
+                            selected: settings.downloadSubtitleLanguage
+                        ), id: \.self) { code in
+                            Text(Locale.current.localizedString(forIdentifier: code) ?? code).tag(String?.some(code))
+                        }
+                    }
+
+                    Toggle("Download over Cellular", isOn: $bindableSettings.downloadOverCellular)
+                } header: {
+                    Text("Downloads")
+                } footer: {
+                    Text("Applies to new downloads. If a video doesn't come in this quality, the next one down is saved. Subtitles are saved when the video has them in this language.")
+                }
+
                 Section("Content & Interface") {
                     Toggle("Hide YouTube Shorts", isOn: $bindableSettings.hideShorts)
                     Toggle("Return YouTube Dislike Counts", isOn: $bindableSettings.returnYouTubeDislikeEnabled)
