@@ -571,9 +571,10 @@ final class PlayerEngine {
         case .merged(let videoURL, let audioURL):
             let videoAsset = makeAsset(url: videoURL, isHLS: false, isAudioOnly: false, userAgent: streams.userAgent)
             let audioAsset = makeAsset(url: audioURL, isHLS: false, isAudioOnly: true, userAgent: streams.userAgent)
+            let videoSeconds = currentVideo?.durationSeconds ?? 0
             playbackSetupTask = Task { [weak self] in
                 do {
-                    let composition = try await Self.makeMergedComposition(video: videoAsset, audio: audioAsset)
+                    let composition = try await Self.makeMergedComposition(video: videoAsset, audio: audioAsset, videoSeconds: videoSeconds)
                     guard !Task.isCancelled else { return }
                     install(AVPlayerItem(asset: composition))
                 } catch {
@@ -603,7 +604,7 @@ final class PlayerEngine {
         return AVURLAsset(url: url, options: userAgent.map { [AVURLAssetHTTPUserAgentKey: $0] })
     }
 
-    private static func makeMergedComposition(video: AVURLAsset, audio: AVURLAsset) async throws -> AVMutableComposition {
+    private static func makeMergedComposition(video: AVURLAsset, audio: AVURLAsset, videoSeconds: Int) async throws -> AVMutableComposition {
         async let videoMeta = video.load(.tracks, .duration)
         async let audioMeta = audio.load(.tracks, .duration)
         let ((videoTracks, videoDuration), (audioTracks, audioDuration)) = try await (videoMeta, audioMeta)
@@ -619,8 +620,11 @@ final class PlayerEngine {
               let compAudio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw NSError(domain: "PlayerEngine", code: -2, userInfo: [NSLocalizedDescriptionKey: "Could not create composition tracks."])
         }
-        try compVideo.insertTimeRange(CMTimeRange(start: .zero, duration: videoDuration), of: videoTrack, at: .zero)
-        try compAudio.insertTimeRange(CMTimeRange(start: .zero, duration: CMTimeMinimum(audioDuration, videoDuration)), of: audioTrack, at: .zero)
+        // Both files can declare twice their real length.
+        let seconds = AudioDuration.corrected(declared: videoDuration.seconds, videoSeconds: videoSeconds)
+        let length = CMTimeMinimum(videoDuration, CMTime(seconds: seconds, preferredTimescale: 600))
+        try compVideo.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: videoTrack, at: .zero)
+        try compAudio.insertTimeRange(CMTimeRange(start: .zero, duration: CMTimeMinimum(audioDuration, length)), of: audioTrack, at: .zero)
         compVideo.preferredTransform = transform
         return composition
     }

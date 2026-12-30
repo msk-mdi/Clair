@@ -1,6 +1,6 @@
 import Foundation
 
-/// YouTube's M4A files declare twice their real duration.
+/// YouTube's M4A files, and the video-only MP4 files played with them, can declare twice their real duration.
 public enum AudioDuration {
     /// The real length in seconds of a file that declares `declared`, given the video's rounded length.
     public static func corrected(declared: Double, videoSeconds: Int) -> Double {
