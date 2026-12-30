@@ -3,7 +3,7 @@ import SwiftData
 import OSLog
 import ClairCore
 
-/// Syncs history, subscriptions and playlists through a folder the user picks, usually in iCloud Drive.
+/// Syncs history, subscriptions, playlists and settings through a folder the user picks, usually in iCloud Drive.
 /// Access comes from the Files picker, so no iCloud entitlement (paid developer account) is needed.
 @MainActor
 @Observable
@@ -19,6 +19,7 @@ public final class SyncManager {
     public var isEnabled: Bool { folderName != nil }
 
     private let context: ModelContext
+    private let settings: AppSettings
     private let defaults: UserDefaults
     private let logger = Logger(subsystem: "com.clair.Clair", category: "Sync")
     private var bookmark: Data?
@@ -41,8 +42,9 @@ public final class SyncManager {
         }
     }
 
-    public init(context: ModelContext, defaults: UserDefaults = .standard) {
+    public init(context: ModelContext, settings: AppSettings, defaults: UserDefaults = .standard) {
         self.context = context
+        self.settings = settings
         self.defaults = defaults
         bookmark = defaults.data(forKey: Keys.bookmark)
         folderName = bookmark == nil ? nil : defaults.string(forKey: Keys.folderName) ?? "Folder"
@@ -267,7 +269,8 @@ public final class SyncManager {
             playlists: playlists.map { SyncedPlaylist(key: Self.key(for: $0), name: $0.name, createdAt: $0.createdAt) },
             playlistItems: playlists.flatMap { playlist in
                 playlist.items.map { Self.record(for: $0, playlistKey: Self.key(for: playlist)) }
-            }
+            },
+            settings: settings.syncRecords
         )
     }
 
@@ -281,6 +284,7 @@ public final class SyncManager {
             context.rollback()
             throw error
         }
+        if let records = document.settings?.live { settings.apply(records) }
     }
 
     private func applyHistory(_ records: [String: SyncedHistoryEntry]) throws {

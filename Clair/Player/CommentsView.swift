@@ -120,6 +120,8 @@ struct CommentsPanel: View {
     @State private var loadTask: Task<Void, Never>?
     /// Reply threads pushed on top of the comment list.
     @State private var path: [VideoComment] = []
+    /// How far the panel has been pulled down by its grabber.
+    @State private var pull: CGFloat = 0
 
     init(_ comments: OpenComments, onClose: @escaping () -> Void) {
         let initialPage = comments.firstPage
@@ -132,6 +134,15 @@ struct CommentsPanel: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            CommentsGrabber(pull: $pull, onClose: onClose)
+            commentList
+        }
+        .background(Color(.systemBackground))
+        .offset(y: pull)
+    }
+
+    private var commentList: some View {
         NavigationStack(path: $path) {
             List {
                 if sortTokens.count > 1 {
@@ -250,6 +261,38 @@ struct CommentsPanel: View {
             guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+/// The bar at the top of the panel: pull it down, or tap it, to close the comments.
+private struct CommentsGrabber: View {
+    @Binding var pull: CGFloat
+    let onClose: () -> Void
+
+    var body: some View {
+        Capsule()
+            .fill(Color(.tertiaryLabel))
+            .frame(width: 40, height: 5)
+            .frame(maxWidth: .infinity)
+            .frame(height: 28)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onClose)
+            .gesture(
+                // Global: the grabber moves with the finger.
+                DragGesture(minimumDistance: 5, coordinateSpace: .global)
+                    .onChanged { pull = max(0, $0.translation.height) }
+                    .onEnded { value in
+                        if value.translation.height > 100 || (value.velocity.height > 500 && value.translation.height > 10) {
+                            onClose()
+                        } else {
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { pull = 0 }
+                        }
+                    }
+            )
+            .accessibilityElement()
+            .accessibilityLabel("Close comments")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, onClose)
     }
 }
 
@@ -404,9 +447,14 @@ private struct CommentRow: View {
             CommentAvatar(url: comment.authorAvatarURL, size: avatarSize)
             VStack(alignment: .leading, spacing: 4) {
                 if comment.isPinned {
-                    Label("Pinned", systemImage: "pin.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    // Not a `Label`: in a list, its icon takes a wide fixed column.
+                    HStack(spacing: 4) {
+                        Image(systemName: "pin.fill")
+                        Text("Pinned")
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .accessibilityElement(children: .combine)
                 }
                 HStack(spacing: 4) {
                     Text(comment.authorName)
@@ -431,7 +479,12 @@ private struct CommentRow: View {
                         .textSelection(.enabled)
                 }
                 HStack(spacing: 14) {
-                    Label(comment.likeCountText ?? "0", systemImage: "hand.thumbsup")
+                    HStack(spacing: 4) {
+                        Image(systemName: "hand.thumbsup")
+                        Text(comment.likeCountText ?? "0")
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(comment.likeCountText ?? "0") likes")
                     if comment.isHearted {
                         Image(systemName: "heart.fill")
                             .foregroundStyle(.red)

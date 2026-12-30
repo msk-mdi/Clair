@@ -61,6 +61,39 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(merged.live["c"]?.avatarURL, "https://a")
     }
 
+    private func setting(_ key: String, _ value: String, at time: Double) -> SyncedSetting {
+        SyncedSetting(key: key, value: value, modifiedAt: date(time))
+    }
+
+    func testSettingsMergeOneByOne() {
+        var phone = document("phone")
+        phone.settings = SyncCollection([setting("quality", "720p", at: 5), setting("speed", "1.0", at: 1)])
+        var pad = document("pad")
+        // "new" comes from a later version of Clair, and must survive a sync by this one.
+        pad.settings = SyncCollection([setting("quality", "1080p", at: 2), setting("speed", "2.0", at: 3), setting("new", "x", at: 1)])
+
+        let merged = phone.recordingDeletions(since: pad, now: date(9)).merged(with: pad)
+        XCTAssertEqual(merged.settings?.live.mapValues(\.value), ["quality": "720p", "speed": "2.0", "new": "x"])
+        XCTAssertTrue(merged.hasSameRecords(as: pad.merged(with: phone)))
+    }
+
+    func testUndatedSettingsConvergeAndLoseToARealChange() {
+        let a = SyncCollection([SyncedSetting(key: "q", value: "720p", modifiedAt: .distantPast)])
+        let b = SyncCollection([SyncedSetting(key: "q", value: "1080p", modifiedAt: .distantPast)])
+        XCTAssertEqual(a.merged(with: b), b.merged(with: a))
+        let changed = SyncCollection([setting("q", "360p", at: 1)])
+        XCTAssertEqual(a.merged(with: b).merged(with: changed).live["q"]?.value, "360p")
+    }
+
+    func testFilesWithoutSettingsStillDecodeAndKeepOurs() throws {
+        let old = try JSONDecoder().decode(SyncDocument.self, from: JSONEncoder().encode(document("old")))
+        XCTAssertNil(old.settings)
+        var phone = document("phone")
+        phone.settings = SyncCollection([setting("q", "720p", at: 1)])
+        XCTAssertEqual(phone.merged(with: old).settings, phone.settings)
+        XCTAssertEqual(old.merged(with: phone).settings, phone.settings)
+    }
+
     func testFolderRoundTripAndUnreadableFiles() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

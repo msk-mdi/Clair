@@ -30,6 +30,7 @@ ytb-noads-ios/
 │   │       ├── ChannelRSSClient.swift        # Concurrent Atom XML subscription feed aggregator
 │   │       ├── SponsorBlockClient.swift      # CryptoKit SHA-256 4-char prefix lookup
 │   │       ├── ReturnDislikeClient.swift     # Return YouTube Dislike API client
+│   │       ├── OfflineDetails.swift          # Chapters, segments and votes saved with a download
 │   │       ├── DownloadChoices.swift         # Download quality order, subtitle language matching
 │   │       ├── StreamChunks.swift            # Splits file downloads into full-speed `&range=` chunks
 │       └── TakeoutImporter.swift         # Google Takeout CSV + OPML import/export
@@ -37,6 +38,7 @@ ytb-noads-ios/
 └── Clair/                              # iOS App Target (SwiftUI + AVFoundation + SwiftData)
     ├── Assets.xcassets                 # AppIcon (Light/Dark/Tinted) & AccentColor
     ├── App/ClairApp.swift              # ModelContainer, Watch Later bootstrap, MainTabView
+    ├── App/AppNavigator.swift          # Selected tab, channels opened from the player (new screens need `.playerChannelDestination()`)
     ├── Models/
     │   ├── PersistenceModels.swift     # SwiftData @Model classes
     │   └── AppSettings.swift           # @Observable UserDefaults-backed settings
@@ -115,6 +117,7 @@ Do **not** regress these hard-won YouTube InnerTube and `AVPlayer` fixes:
    - **HLS download choices** (quality, subtitles) go through `AVAssetDownloadConfiguration`. Variants are picked with size and bitrate predicates, not by passing the variant: iOS then skips the VP9 ones a device can't play. Select the default audio track explicitly, since the player uses it and iOS would save the device's language instead. Subtitles only exist in HLS streams, not in the progressive fallback.
    - **HLS rate limit**: googlevideo answers `HTTP 401` (`CoreMediaErrorDomain -16840`) after ~100 segments of a stream in quick succession, and `AVAssetDownloadTask` can't be slowed down. So videos over a few minutes get interrupted. `resumeHLS` starts a new task on the partial `.movpkg` and gives up only after 3 rounds in a row that saved nothing new.
    - Never fall back from video to audio-only: it looks like a black screen. For the same reason, an audio-only download only plays from the Downloads list.
+   - **Details saved with downloads**: `DownloadedItem.detailsData` holds an `OfflineDetails` (chapters, description, segments of every SponsorBlock category, votes). It is fetched when the download starts, again at the end if that failed, and refreshed on playback when there is a network. A failed request must return nil, not an empty list, or it would erase what was saved.
    - Dubbed videos list one audio track per language: use `isDefaultAudio` (`bestAudioStream` does).
    - Live now is `videoDetails.isLive`; `isLiveContent` stays true after a livestream ends.
    - `ANDROID_VR` **requires** `"androidSdkVersion": 32` in `context.client`; omitting it causes YouTube to return an unplayable response.
@@ -139,6 +142,7 @@ Do **not** regress these hard-won YouTube InnerTube and `AVPlayer` fixes:
    - Each device writes only its own `clair-sync-<deviceId>.json`, holding the full merged library. All files are read and merged; the newest record wins.
    - Deletions need no code where they happen: anything in the last sync result (`ClairSyncBase.json`) but missing from SwiftData is recorded as deleted. Never prune deletion dates, since a retired device's file would bring the items back.
    - `SyncManager.runOnce` must not suspend between capturing the library and saving the base.
+   - Settings sync one by one, as strings, each with the date it was last changed (`AppSettings.syncedFields`). A setting never changed has no date and isn't shared, so a new device's defaults can't win. Add new settings to that list.
    - When adding a synced field, make it optional in `SyncDocument`, or older files stop decoding.
 
 ---

@@ -32,6 +32,14 @@ public actor SponsorBlockClient {
         videoId: String,
         categories: [SponsorCategory] = SponsorCategory.allCases
     ) async -> [SponsorSegment] {
+        await loadSegments(videoId: videoId, categories: categories) ?? []
+    }
+
+    /// nil when SponsorBlock couldn't be reached, as opposed to a video without segments.
+    public func loadSegments(
+        videoId: String,
+        categories: [SponsorCategory] = SponsorCategory.allCases
+    ) async -> [SponsorSegment]? {
         guard !videoId.isEmpty, !categories.isEmpty else { return [] }
         let cacheKey = "\(videoId)|\(categories.map(\.rawValue).sorted().joined(separator: ","))"
         if let cached = cache[cacheKey] {
@@ -49,19 +57,19 @@ public actor SponsorBlockClient {
 
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else { return [] }
+            guard let http = response as? HTTPURLResponse else { return nil }
             if http.statusCode == 404 {
                 storeCache([], for: cacheKey)
                 return []
             }
             guard http.statusCode == 200 else {
-                return []
+                return nil
             }
             let segments = try Self.parseSegments(data: data, matchingVideoId: videoId)
             storeCache(segments, for: cacheKey)
             return segments
         } catch {
-            return []
+            return nil
         }
     }
 

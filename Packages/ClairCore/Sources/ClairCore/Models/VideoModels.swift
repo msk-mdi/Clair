@@ -295,6 +295,25 @@ public struct VideoDetails: Sendable, Codable, Identifiable, Hashable {
         )
     }
 
+    /// What is worth saving with a download: related videos and comments need the network anyway.
+    public var forOfflineUse: VideoDetails {
+        VideoDetails(
+            id: id,
+            title: title,
+            channelId: channelId,
+            channelName: channelName,
+            channelAvatarURL: channelAvatarURL,
+            subscriberCountText: subscriberCountText,
+            thumbnailURL: thumbnailURL ?? summary.bestThumbnailURL,
+            durationSeconds: durationSeconds,
+            viewCount: viewCount,
+            viewCountText: viewCountText,
+            publishedText: publishedText,
+            description: description,
+            chapters: chapters
+        )
+    }
+
     public var summary: VideoSummary {
         VideoSummary(
             id: id,

@@ -164,6 +164,7 @@ public struct LibraryView: View {
                 }
             }
             .navigationTitle("Library")
+            .playerChannelDestination()
             .fileImporter(
                 isPresented: $showImporter,
                 allowedContentTypes: [.commaSeparatedText, .xml, .plainText],
@@ -265,6 +266,7 @@ struct WatchHistoryListView: View {
             }
         }
         .navigationTitle("Watch History")
+        .playerChannelDestination()
         .toolbar {
             if !history.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -387,6 +389,7 @@ struct DownloadsListView: View {
             }
         }
         .navigationTitle("Downloads")
+        .playerChannelDestination()
         .task(id: downloads.activeDownloads.count) {
             downloads.attach(modelContext)
             unlistedFiles = await downloads.findUnlistedFiles()
@@ -457,6 +460,7 @@ struct PlaylistDetailView: View {
             }
         }
         .navigationTitle(playlist.name)
+        .playerChannelDestination()
     }
 }
 
@@ -510,6 +514,7 @@ struct SubscriptionsListView: View {
             }
         }
         .navigationTitle("Subscriptions")
+        .playerChannelDestination()
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Import", action: onImportTap)

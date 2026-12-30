@@ -155,14 +155,8 @@ public final class PlayerEngine {
         resetTransientState()
         isPlayingOffline = true
         activeQuality = item.mediaKind == .audio ? .audioOnly : .auto
-        currentVideo = VideoDetails(
-            id: item.videoId,
-            title: item.title,
-            channelId: item.channelId,
-            channelName: item.channelName,
-            thumbnailURL: URL(string: "https://i.ytimg.com/vi/\(item.videoId)/hqdefault.jpg"),
-            durationSeconds: item.durationSeconds
-        )
+        let details = item.details
+        show(details)
         duration = Double(item.durationSeconds)
         if let thumbData = item.thumbnailData {
             artworkImage = UIImage(data: thumbData)
@@ -186,9 +180,46 @@ public final class PlayerEngine {
         canSaveProgress = true
         play()
         updateNowPlayingInfo()
+        refreshDetails(details, of: item)
     }
 
-    public func load(videoId: String, fallbackSummary: VideoSummary? = nil) {
+    /// Shows what was saved with a download, following the current settings.
+    private func show(_ details: OfflineDetails) {
+        currentVideo = details.video
+        let categories = settings?.enabledSponsorCategories ?? []
+        sponsorSegments = details.sponsorSegments?.filter { categories.contains($0.category) } ?? []
+        dislikeInfo = settings?.returnYouTubeDislikeEnabled ?? true ? details.dislikeInfo : nil
+        updateCurrentChapter(at: currentTime)
+    }
+
+    /// With a network, adds related videos and comments, and updates what was saved. This also completes
+    /// downloads made before chapters and segments were saved.
+    private func refreshDetails(_ saved: OfflineDetails, of item: DownloadedItem) {
+        isLoadingNext = true
+        let fetcher = offlineDetailsFetcher
+        let includeSponsorBlock = settings?.sponsorBlockEnabled ?? false
+        let includeDislikes = settings?.returnYouTubeDislikeEnabled ?? true
+        loadTask = Task { [weak self] in
+            let (details, _) = await fetcher.fetch(
+                updating: saved, includeSponsorBlock: includeSponsorBlock, includeDislikes: includeDislikes
+            )
+            guard !Task.isCancelled, let self else { return }
+            self.isLoadingNext = false
+            guard details != saved else { return }
+            self.show(details)
+            // It may have been deleted meanwhile.
+            if item.modelContext != nil, !item.isDeleted, details.forSaving != saved.forSaving {
+                item.details = details
+                try? self.modelContext?.save()
+            }
+        }
+    }
+
+    public var offlineDetailsFetcher: OfflineDetailsFetcher {
+        OfflineDetailsFetcher(innerTube: innerTube, sponsorBlock: sponsorBlock, returnDislike: returnDislike)
+    }
+
+    public func load(videoId: String, fallbackSummary: VideoSummary? = nil, autoPlay: Bool = true) {
         loadTask?.cancel()
         // Persist the outgoing video, then stop it: otherwise its playhead keeps ticking while the new
         // video loads and gets saved as the new video's watch history (wrong resume position).
@@ -254,7 +285,7 @@ public final class PlayerEngine {
                 if let resumeTime { self.currentTime = resumeTime }
                 self.canSaveProgress = true
                 self.updateCurrentChapter(at: self.currentTime)
-                self.startPlayback(streams: streams, quality: self.activeQuality, seekTo: resumeTime)
+                self.startPlayback(streams: streams, quality: self.activeQuality, seekTo: resumeTime, autoPlay: autoPlay)
                 self.isLoading = false
                 self.saveWatchHistory(force: true)
 

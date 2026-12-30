@@ -54,7 +54,7 @@ struct SyncSettingsSection: View {
                     if case .success(let url) = result { sync.chooseFolder(url) }
                 }
         } footer: {
-            Text("Pick the same iCloud Drive folder on each device to share history, playlists and subscriptions. Clair syncs when you open or leave the app. Downloads and settings aren't synced.")
+            Text("Pick the same iCloud Drive folder on each device to share history, playlists, subscriptions and settings. Clair syncs when you open or leave the app. Downloads aren't synced.")
         }
     }
 }

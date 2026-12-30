@@ -82,10 +82,18 @@ public struct FeedView: View {
                             history.map { ($0.videoId, $0.progress) },
                             uniquingKeysWith: { first, _ in first }
                         )
+                        let avatars = Dictionary(
+                            subscriptions.map { ($0.channelId, $0.avatarURL) },
+                            uniquingKeysWith: { first, _ in first }
+                        )
                         ScrollView {
                             VideoGrid {
                                 ForEach(displayedVideos) { video in
-                                    VideoRowCard(video: video, watchProgress: historyProgress[video.id])
+                                    VideoRowCard(
+                                        video: video,
+                                        watchProgress: historyProgress[video.id],
+                                        fallbackAvatarURL: avatars[video.channelId] ?? nil
+                                    )
                                         .onTapGesture {
                                             engine.play(video: video, expand: true)
                                         }
@@ -104,6 +112,7 @@ public struct FeedView: View {
                 }
             }
             .navigationTitle("Clair")
+            .playerChannelDestination()
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

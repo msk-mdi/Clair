@@ -10,6 +10,9 @@ public enum InnerTubeError: Error, LocalizedError, Sendable {
         switch self {
         case .invalidURL: return "Invalid YouTube endpoint URL."
         case .httpError(let code): return "YouTube API returned HTTP \(code)."
+        case .unplayable(_, let reason?) where reason.localizedCaseInsensitiveContains("not a bot"):
+            // YouTube says "Sign in to confirm you're not a bot", but Clair has no sign-in.
+            return "YouTube flagged you as a bot. Remove your VPN and retry."
         case .unplayable(let status, let reason):
             return reason ?? "Video is unplayable (\(status))."
         case .decodingFailed(let detail): return "Failed to parse YouTube response: \(detail)"

@@ -111,6 +111,7 @@ final class ClairCoreTests: XCTestCase {
             }
             XCTAssertEqual(status, "LOGIN_REQUIRED")
             XCTAssertEqual(reason, "Sign in to confirm your age")
+            XCTAssertEqual(error.localizedDescription, "Sign in to confirm your age")
         }
     }
 

@@ -4,9 +4,10 @@ import SwiftData
 @main
 struct ClairApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var settings = AppSettings()
+    @State private var settings: AppSettings
     @State private var playerEngine = PlayerEngine()
     @State private var downloadManager = DownloadManager()
+    @State private var navigator = AppNavigator()
 
     @State private var syncManager: SyncManager
 
@@ -28,7 +29,9 @@ struct ClairApp: App {
         } catch {
             fatalError("Failed to initialize SwiftData ModelContainer: \(error)")
         }
-        _syncManager = State(initialValue: SyncManager(context: modelContainer.mainContext))
+        let settings = AppSettings()
+        _settings = State(initialValue: settings)
+        _syncManager = State(initialValue: SyncManager(context: modelContainer.mainContext, settings: settings))
     }
 
     var body: some Scene {
@@ -38,9 +41,11 @@ struct ClairApp: App {
                 .environment(playerEngine)
                 .environment(downloadManager)
                 .environment(syncManager)
+                .environment(navigator)
                 .onAppear {
                     playerEngine.settings = settings
                     playerEngine.modelContext = modelContainer.mainContext
+                    downloadManager.detailsFetcher = playerEngine.offlineDetailsFetcher
                     downloadManager.attach(modelContainer.mainContext)
                     ensureWatchLaterPlaylist(in: modelContainer.mainContext)
                 }
@@ -63,13 +68,14 @@ struct MainTabView: View {
     @Environment(SyncManager.self) private var syncManager
     @Environment(AppSettings.self) private var settings
     @Environment(\.scenePhase) private var scenePhase
-    @State private var selectedTab: Int = 0
+    @Environment(AppNavigator.self) private var navigator
     @State private var preferredLandscape: UIInterfaceOrientationMask = .landscapeRight
 
     var body: some View {
+        @Bindable var navigator = navigator
         ZStack(alignment: .bottom) {
-            TabView(selection: $selectedTab) {
-                FeedView(onSwitchToSearch: { selectedTab = 1 })
+            TabView(selection: $navigator.selectedTab) {
+                FeedView(onSwitchToSearch: { navigator.selectedTab = 1 })
                     .tabItem { Label("Feed", systemImage: "play.rectangle.on.rectangle") }
                     .tag(0)
 

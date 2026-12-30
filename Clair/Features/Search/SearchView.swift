@@ -109,6 +109,7 @@ public struct SearchView: View {
                 }
             }
             .navigationTitle("Search")
+            .playerChannelDestination()
             .searchable(text: $query, prompt: "Search videos or channels")
             .onSubmit(of: .search) {
                 startSearch()

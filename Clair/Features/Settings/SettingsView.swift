@@ -159,6 +159,7 @@ public struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .playerChannelDestination()
             .fileImporter(
                 isPresented: $showImporter,
                 allowedContentTypes: [.commaSeparatedText, .xml, .plainText],

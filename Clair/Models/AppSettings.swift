@@ -41,60 +41,67 @@ public final class AppSettings {
     private let defaults: UserDefaults
 
     public var hideShorts: Bool {
-        didSet { defaults.set(hideShorts, forKey: Keys.hideShorts) }
+        didSet { save(hideShorts, forKey: Keys.hideShorts, changed: hideShorts != oldValue) }
     }
 
     public var preferredQuality: VideoQualityPreference {
-        didSet { defaults.set(preferredQuality.rawValue, forKey: Keys.preferredQuality) }
+        didSet { save(preferredQuality.rawValue, forKey: Keys.preferredQuality, changed: preferredQuality != oldValue) }
     }
 
     public var defaultPlaybackSpeed: Float {
-        didSet { defaults.set(defaultPlaybackSpeed, forKey: Keys.defaultPlaybackSpeed) }
+        didSet { save(defaultPlaybackSpeed, forKey: Keys.defaultPlaybackSpeed, changed: defaultPlaybackSpeed != oldValue) }
     }
 
     public var autoStartPiP: Bool {
-        didSet { defaults.set(autoStartPiP, forKey: Keys.autoStartPiP) }
+        didSet { save(autoStartPiP, forKey: Keys.autoStartPiP, changed: autoStartPiP != oldValue) }
     }
 
     /// In fullscreen, zoom the video to fill the screen (crops the edges) instead of showing bars.
     public var fullscreenZoomToFill: Bool {
-        didSet { defaults.set(fullscreenZoomToFill, forKey: Keys.fullscreenZoomToFill) }
+        didSet { save(fullscreenZoomToFill, forKey: Keys.fullscreenZoomToFill, changed: fullscreenZoomToFill != oldValue) }
     }
 
     public var backgroundAudioEnabled: Bool {
-        didSet { defaults.set(backgroundAudioEnabled, forKey: Keys.backgroundAudioEnabled) }
+        didSet { save(backgroundAudioEnabled, forKey: Keys.backgroundAudioEnabled, changed: backgroundAudioEnabled != oldValue) }
     }
 
     public var sponsorBlockEnabled: Bool {
-        didSet { defaults.set(sponsorBlockEnabled, forKey: Keys.sponsorBlockEnabled) }
+        didSet { save(sponsorBlockEnabled, forKey: Keys.sponsorBlockEnabled, changed: sponsorBlockEnabled != oldValue) }
     }
 
     public var sponsorBlockActions: [SponsorCategory: SponsorAction] {
-        didSet { saveSponsorActions() }
+        didSet {
+            saveSponsorActions()
+            for category in SponsorCategory.allCases where sponsorBlockActions[category] != oldValue[category] {
+                modificationDates[Keys.sponsorAction(category)] = Date()
+            }
+        }
     }
 
     public var returnYouTubeDislikeEnabled: Bool {
-        didSet { defaults.set(returnYouTubeDislikeEnabled, forKey: Keys.returnYouTubeDislikeEnabled) }
+        didSet { save(returnYouTubeDislikeEnabled, forKey: Keys.returnYouTubeDislikeEnabled, changed: returnYouTubeDislikeEnabled != oldValue) }
     }
 
     public var downloadQuality: VideoQualityPreference {
-        didSet { defaults.set(downloadQuality.rawValue, forKey: Keys.downloadQuality) }
+        didSet { save(downloadQuality.rawValue, forKey: Keys.downloadQuality, changed: downloadQuality != oldValue) }
     }
 
     /// Language code of the subtitles saved with video downloads; nil for none.
     public var downloadSubtitleLanguage: String? {
-        didSet { defaults.set(downloadSubtitleLanguage, forKey: Keys.downloadSubtitleLanguage) }
+        didSet { save(downloadSubtitleLanguage, forKey: Keys.downloadSubtitleLanguage, changed: downloadSubtitleLanguage != oldValue) }
     }
 
     public var downloadOverCellular: Bool {
-        didSet { defaults.set(downloadOverCellular, forKey: Keys.downloadOverCellular) }
+        didSet { save(downloadOverCellular, forKey: Keys.downloadOverCellular, changed: downloadOverCellular != oldValue) }
     }
 
     public var downloadOptions: DownloadOptions {
         DownloadOptions(
             maxQuality: downloadQuality.maxHeight,
             subtitleLanguage: downloadSubtitleLanguage,
-            allowsCellular: downloadOverCellular
+            allowsCellular: downloadOverCellular,
+            includeSponsorBlock: sponsorBlockEnabled,
+            includeDislikes: returnYouTubeDislikeEnabled
         )
     }
 
@@ -102,7 +109,14 @@ public final class AppSettings {
         didSet { defaults.set(recentSearches, forKey: Keys.recentSearches) }
     }
 
+    /// When each setting was last changed, by key: on sync, the newest value wins.
+    /// Settings never changed have no date and aren't shared, so a new device can't reset the others.
+    @ObservationIgnored private var modificationDates: [String: Date] {
+        didSet { defaults.set(modificationDates, forKey: Keys.modificationDates) }
+    }
+
     private enum Keys {
+        static let modificationDates = "clair.settingsModifiedAt"
         static let hideShorts = "clair.hideShorts"
         static let preferredQuality = "clair.preferredQuality"
         static let defaultPlaybackSpeed = "clair.defaultPlaybackSpeed"
@@ -116,6 +130,8 @@ public final class AppSettings {
         static let downloadSubtitleLanguage = "clair.downloadSubtitleLanguage"
         static let downloadOverCellular = "clair.downloadOverCellular"
         static let recentSearches = "clair.recentSearches"
+
+        static func sponsorAction(_ category: SponsorCategory) -> String { "\(sponsorBlockActions).\(category.rawValue)" }
     }
 
     public init(defaults: UserDefaults = .standard) {
@@ -145,6 +161,17 @@ public final class AppSettings {
             }
         }
         self.sponsorBlockActions = actions
+
+        if let dates = defaults.dictionary(forKey: Keys.modificationDates) as? [String: Date] {
+            self.modificationDates = dates
+        } else {
+            // First launch since settings are synced: share those already chosen, but let any later change win.
+            var keys = Self.syncedFields.map(\.key).filter { defaults.object(forKey: $0) != nil }
+            keys += SponsorCategory.allCases.filter { actions[$0] != $0.defaultAction }.map(Keys.sponsorAction)
+            let dates = Dictionary(uniqueKeysWithValues: keys.map { ($0, Date.distantPast) })
+            self.modificationDates = dates
+            defaults.set(dates, forKey: Keys.modificationDates)
+        }
     }
 
     public func action(for category: SponsorCategory) -> SponsorAction {
@@ -170,6 +197,82 @@ public final class AppSettings {
 
     public func clearRecentSearches() {
         recentSearches = []
+    }
+
+    private func save(_ value: Any?, forKey key: String, changed: Bool) {
+        guard changed else { return }
+        defaults.set(value, forKey: key)
+        modificationDates[key] = Date()
+    }
+
+    // MARK: - Sync
+
+    /// How a setting is written to and read from the sync files. Values this version doesn't know are ignored.
+    private struct SyncedField {
+        let key: String
+        let read: @MainActor (AppSettings) -> String
+        let write: @MainActor (AppSettings, String) -> Void
+    }
+
+    private static func field<Value: LosslessStringConvertible>(
+        _ key: String, _ path: ReferenceWritableKeyPath<AppSettings, Value>
+    ) -> SyncedField {
+        SyncedField(key: key, read: { $0[keyPath: path].description }, write: { settings, text in
+            if let value = Value(text) { settings[keyPath: path] = value }
+        })
+    }
+
+    private static func qualityField(
+        _ key: String, _ path: ReferenceWritableKeyPath<AppSettings, VideoQualityPreference>
+    ) -> SyncedField {
+        SyncedField(key: key, read: { $0[keyPath: path].rawValue }, write: { settings, text in
+            if let value = VideoQualityPreference(rawValue: text) { settings[keyPath: path] = value }
+        })
+    }
+
+    /// The SponsorBlock actions are synced one category at a time.
+    private static let syncedFields: [SyncedField] = [
+        field(Keys.hideShorts, \.hideShorts),
+        qualityField(Keys.preferredQuality, \.preferredQuality),
+        field(Keys.defaultPlaybackSpeed, \.defaultPlaybackSpeed),
+        field(Keys.autoStartPiP, \.autoStartPiP),
+        field(Keys.fullscreenZoomToFill, \.fullscreenZoomToFill),
+        field(Keys.backgroundAudioEnabled, \.backgroundAudioEnabled),
+        field(Keys.sponsorBlockEnabled, \.sponsorBlockEnabled),
+        field(Keys.returnYouTubeDislikeEnabled, \.returnYouTubeDislikeEnabled),
+        qualityField(Keys.downloadQuality, \.downloadQuality),
+        // Empty for no subtitles.
+        SyncedField(
+            key: Keys.downloadSubtitleLanguage,
+            read: { $0.downloadSubtitleLanguage ?? "" },
+            write: { $0.downloadSubtitleLanguage = $1.isEmpty ? nil : $1 }
+        ),
+        field(Keys.downloadOverCellular, \.downloadOverCellular)
+    ] + SponsorCategory.allCases.map { category in
+        SyncedField(
+            key: Keys.sponsorAction(category),
+            read: { $0.action(for: category).rawValue },
+            write: { settings, text in
+                if let action = SponsorAction(rawValue: text) { settings.setAction(action, for: category) }
+            }
+        )
+    }
+
+    var syncRecords: [SyncedSetting] {
+        Self.syncedFields.compactMap { field in
+            modificationDates[field.key].map { SyncedSetting(key: field.key, value: field.read(self), modifiedAt: $0) }
+        }
+    }
+
+    func apply(_ records: [String: SyncedSetting]) {
+        for field in Self.syncedFields {
+            guard let record = records[field.key] else { continue }
+            if field.read(self) != record.value { field.write(self, record.value) }
+            // Left alone if the value wasn't understood, so the local one isn't passed off as the newest.
+            if field.read(self) == record.value, modificationDates[field.key] != record.modifiedAt {
+                modificationDates[field.key] = record.modifiedAt
+            }
+        }
     }
 
     private func saveSponsorActions() {

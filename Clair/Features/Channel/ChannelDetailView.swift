@@ -131,6 +131,7 @@ public struct ChannelDetailView: View {
             }
         }
         .navigationTitle(activeChannel.name)
+        .playerChannelDestination(shownChannelId: channelId)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: channelId) {
             if loadedChannelId != channelId {

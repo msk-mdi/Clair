@@ -107,6 +107,25 @@ public struct SyncedPlaylistItem: SyncRecord {
     }
 }
 
+/// One app setting. Merged one by one, so devices can change different settings between two syncs.
+public struct SyncedSetting: SyncRecord {
+    public var key: String
+    public var value: String
+    public var modifiedAt: Date
+
+    public init(key: String, value: String, modifiedAt: Date) {
+        self.key = key
+        self.value = value
+        self.modifiedAt = modifiedAt
+    }
+
+    /// Settings chosen before they were synced have no real date: without a rule for ties,
+    /// each device would keep its own value.
+    public func fillingGaps(from older: SyncedSetting) -> SyncedSetting {
+        older.modifiedAt == modifiedAt && older.value > value ? older : self
+    }
+}
+
 /// Live records plus the dates of deleted ones, so a deletion isn't undone by another device's copy.
 /// Deletion dates are kept forever: a retired device's file can stay in the folder indefinitely.
 public struct SyncCollection<Record: SyncRecord>: Codable, Sendable, Equatable {
@@ -155,6 +174,8 @@ public struct SyncDocument: Codable, Sendable, Equatable {
     public var subscriptions: SyncCollection<SyncedSubscription>
     public var playlists: SyncCollection<SyncedPlaylist>
     public var playlistItems: SyncCollection<SyncedPlaylistItem>
+    /// nil in files written by versions that didn't sync settings.
+    public var settings: SyncCollection<SyncedSetting>?
 
     public init(
         deviceId: String,
@@ -163,7 +184,8 @@ public struct SyncDocument: Codable, Sendable, Equatable {
         history: [SyncedHistoryEntry] = [],
         subscriptions: [SyncedSubscription] = [],
         playlists: [SyncedPlaylist] = [],
-        playlistItems: [SyncedPlaylistItem] = []
+        playlistItems: [SyncedPlaylistItem] = [],
+        settings: [SyncedSetting]? = nil
     ) {
         self.deviceId = deviceId
         self.deviceName = deviceName
@@ -172,9 +194,11 @@ public struct SyncDocument: Codable, Sendable, Equatable {
         self.subscriptions = SyncCollection(subscriptions)
         self.playlists = SyncCollection(playlists)
         self.playlistItems = SyncCollection(playlistItems)
+        self.settings = settings.map { SyncCollection($0) }
     }
 
     /// Adds deletions made on this device since `base`, the result of its previous sync.
+    /// Not for settings: they are never deleted, and one missing here comes from a newer version of Clair.
     public func recordingDeletions(since base: SyncDocument?, now: Date = Date()) -> SyncDocument {
         guard let base else { return self }
         var result = self
@@ -192,11 +216,13 @@ public struct SyncDocument: Codable, Sendable, Equatable {
         result.subscriptions = subscriptions.merged(with: other.subscriptions)
         result.playlists = playlists.merged(with: other.playlists)
         result.playlistItems = playlistItems.merged(with: other.playlistItems)
+        if let theirs = other.settings { result.settings = settings?.merged(with: theirs) ?? theirs }
         return result
     }
 
     public func hasSameRecords(as other: SyncDocument) -> Bool {
         history == other.history && subscriptions == other.subscriptions
             && playlists == other.playlists && playlistItems == other.playlistItems
+            && settings == other.settings
     }
 }

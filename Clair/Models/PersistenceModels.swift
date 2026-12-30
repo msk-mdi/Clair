@@ -181,6 +181,8 @@ public final class DownloadedItem {
     public var fileSizeBytes: Int64
     @Attribute(.externalStorage) public var thumbnailData: Data?
     public var downloadedAt: Date
+    /// An encoded `OfflineDetails`; nil for downloads made before chapters and segments were saved.
+    @Attribute(.externalStorage) public var detailsData: Data?
 
     public init(
         videoId: String,
@@ -193,7 +195,8 @@ public final class DownloadedItem {
         qualityLabel: String,
         fileSizeBytes: Int64,
         thumbnailData: Data? = nil,
-        downloadedAt: Date = Date()
+        downloadedAt: Date = Date(),
+        details: OfflineDetails? = nil
     ) {
         self.videoId = videoId
         self.title = title
@@ -206,6 +209,22 @@ public final class DownloadedItem {
         self.fileSizeBytes = fileSizeBytes
         self.thumbnailData = thumbnailData
         self.downloadedAt = downloadedAt
+        self.detailsData = details.flatMap { try? JSONEncoder().encode($0.forSaving) }
+    }
+
+    public var details: OfflineDetails {
+        get {
+            detailsData.flatMap { try? JSONDecoder().decode(OfflineDetails.self, from: $0) }
+                ?? OfflineDetails(video: VideoDetails(
+                    id: videoId,
+                    title: title,
+                    channelId: channelId,
+                    channelName: channelName,
+                    thumbnailURL: URL(string: "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg"),
+                    durationSeconds: durationSeconds
+                ))
+        }
+        set { detailsData = try? JSONEncoder().encode(newValue.forSaving) }
     }
 
     public var mediaKind: DownloadedMediaKind {

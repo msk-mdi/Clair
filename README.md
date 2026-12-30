@@ -19,7 +19,7 @@ Clair is built with SwiftUI and `AVPlayer`. It talks to YouTube directly, with n
 - **Downloads**: save video (with a choice of quality and subtitles) or audio only
 - **Library**: watch history with resume, Watch Later, playlists and subscriptions
 - **Import and export**: bring in subscriptions from Google Takeout (CSV) or OPML, and export them as OPML
-- **Sync**: share history, playlists and subscriptions between devices through an iCloud Drive folder
+- **Sync**: share history, playlists, subscriptions and settings between devices through an iCloud Drive folder
 
 ## Install
 
@@ -35,7 +35,7 @@ https://raw.githubusercontent.com/msk-mdi/clair/main/source.json
 
 ## Sync between devices
 
-In **Settings → Sync**, choose the same iCloud Drive folder on each device. Clair syncs when you open or leave the app. Downloads and settings are not synced.
+In **Settings → Sync**, choose the same iCloud Drive folder on each device. Clair syncs when you open or leave the app. Downloads are not synced.
 
 ## Privacy
 

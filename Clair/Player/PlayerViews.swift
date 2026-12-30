@@ -371,6 +371,7 @@ public struct VideoDetailView: View {
     @Environment(PlayerEngine.self) private var engine
     @Environment(AppSettings.self) private var settings
     @Environment(DownloadManager.self) private var downloads
+    @Environment(AppNavigator.self) private var navigator
     @Environment(\.modelContext) private var modelContext
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -385,6 +386,7 @@ public struct VideoDetailView: View {
     @State private var showChaptersSheet = false
     @State private var showDescriptionExpanded = false
     @State private var showPlaylistPicker = false
+    @State private var confirmDeleteDownload = false
     /// Set while the comments panel is open.
     @State private var openComments: OpenComments?
     /// 0 = full player, 1 = mini video floating in the bottom-right corner. Follows the finger while
@@ -485,6 +487,7 @@ public struct VideoDetailView: View {
         .onChange(of: engine.currentVideo?.id) { _, _ in
             showDescriptionExpanded = false
             openComments = nil
+            confirmDeleteDownload = false
         }
         .onChange(of: isFullscreen) { _, _ in
             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
@@ -690,7 +693,6 @@ public struct VideoDetailView: View {
                 withAnimation(.easeOut(duration: 0.2)) { self.openComments = nil }
             }
             .id(openComments.token)
-            .background(Color(.systemBackground))
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
@@ -938,23 +940,32 @@ public struct VideoDetailView: View {
 
             // Channel row + Subscribe button
             HStack(spacing: 10) {
-                CachedAsyncImage(url: video.channelAvatarURL, targetPixelSize: 120) {
-                    Circle().fill(.secondary.opacity(0.25))
-                }
-                .frame(width: 38, height: 38)
-                .clipShape(Circle())
+                Button { openChannel(of: video) } label: {
+                    HStack(spacing: 10) {
+                        CachedAsyncImage(url: video.channelAvatarURL, targetPixelSize: 120) {
+                            Circle().fill(.secondary.opacity(0.25))
+                        }
+                        .frame(width: 38, height: 38)
+                        .clipShape(Circle())
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(video.channelName)
-                        .font(.subheadline.weight(.semibold))
-                    if let subs = video.subscriberCountText {
-                        Text(subs)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(video.channelName)
+                                .font(.subheadline.weight(.semibold))
+                            if let subs = video.subscriberCountText {
+                                Text(subs)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .multilineTextAlignment(.leading)
+
+                        Spacer(minLength: 0)
                     }
+                    .contentShape(Rectangle())
                 }
-
-                Spacer()
+                .buttonStyle(.plain)
+                .disabled(video.channelId.isEmpty)
+                .accessibilityHint("Opens the channel")
 
                 let isSubscribed = subscriptions.contains { $0.channelId == video.channelId }
                 Button(isSubscribed ? "Subscribed" : "Subscribe") {
@@ -998,7 +1009,7 @@ public struct VideoDetailView: View {
 
     @ViewBuilder
     private func actionBar(_ video: VideoDetails) -> some View {
-        let isDownloaded = downloadedItems.contains { $0.videoId == video.id }
+        let download = downloadedItems.first { $0.videoId == video.id }
         let activeProgress = downloads.activeDownloads[video.id]
         let isInWatchLater = playlists.first(where: { $0.isSystemWatchLater })?.items.contains(where: { $0.videoId == video.id }) ?? false
 
@@ -1037,13 +1048,21 @@ public struct VideoDetailView: View {
                                 .padding(.vertical, 8)
                                 .background(Color.accentColor.opacity(0.2), in: Capsule())
                         }
-                    } else if isDownloaded {
-                        Label("Downloaded", systemImage: "checkmark.circle.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.green)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.green.opacity(0.15), in: Capsule())
+                    } else if let download {
+                        Button { confirmDeleteDownload = true } label: {
+                            Label("Downloaded", systemImage: "checkmark.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.green)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color.green.opacity(0.15), in: Capsule())
+                        }
+                        .accessibilityHint("Deletes the download")
+                        .confirmationDialog("Delete this download?", isPresented: $confirmDeleteDownload, titleVisibility: .visible) {
+                            Button("Delete Download", role: .destructive) { delete(download) }
+                        } message: {
+                            Text("This frees up \(download.formattedSize). You can still stream the video.")
+                        }
                     } else if let failure = downloads.failedDownloads[video.id] {
                         Menu {
                             Text(failure.message)
@@ -1189,6 +1208,26 @@ public struct VideoDetailView: View {
                 }
             }
         }
+    }
+
+    /// Shrinks the player into the corner and shows the channel in the current tab.
+    private func openChannel(of video: VideoDetails) {
+        navigator.open(ChannelSummary(
+            id: video.channelId,
+            name: video.channelName,
+            avatarURL: video.channelAvatarURL,
+            subscriberCountText: video.subscriberCountText
+        ))
+        settle(expanded: false)
+    }
+
+    private func delete(_ download: DownloadedItem) {
+        let videoId = download.videoId
+        let isPlayingIt = engine.isPlayingOffline && engine.currentVideo?.id == videoId
+        let wasPlaying = engine.isPlaying
+        downloads.deleteDownload(download, in: modelContext)
+        // Its file is gone: carry on from the same position with the stream.
+        if isPlayingIt { engine.load(videoId: videoId, autoPlay: wasPlaying) }
     }
 
     private func toggleSubscription(_ video: VideoDetails) {
@@ -1530,10 +1569,16 @@ extension View {
 public struct VideoRowCard: View {
     public let video: VideoSummary
     public var watchProgress: Double? = nil
+    private let avatarURL: URL?
 
-    public init(video: VideoSummary, watchProgress: Double? = nil) {
+    @Environment(AppNavigator.self) private var navigator
+    @Environment(PlayerEngine.self) private var engine
+
+    /// `fallbackAvatarURL` is for videos that come without their channel's image, such as those from RSS.
+    public init(video: VideoSummary, watchProgress: Double? = nil, fallbackAvatarURL: URL? = nil) {
         self.video = video
         self.watchProgress = watchProgress
+        self.avatarURL = video.channelAvatarURL ?? fallbackAvatarURL
     }
 
     public var body: some View {
@@ -1572,12 +1617,18 @@ public struct VideoRowCard: View {
             }
 
             HStack(alignment: .top, spacing: 10) {
-                if let avatar = video.channelAvatarURL {
-                    CachedAsyncImage(url: avatar, targetPixelSize: 108) {
-                        Circle().fill(.secondary.opacity(0.2))
+                if avatarURL != nil || !video.channelId.isEmpty {
+                    Button(action: openChannel) {
+                        channelImage
+                            .frame(width: 34, height: 34)
+                            .clipShape(Circle())
+                            // Easier to hit than the image alone.
+                            .contentShape(Circle().inset(by: -5))
                     }
-                    .frame(width: 34, height: 34)
-                    .clipShape(Circle())
+                    .buttonStyle(.plain)
+                    // Without a channel to open, taps play the video like the rest of the card.
+                    .allowsHitTesting(!video.channelId.isEmpty)
+                    .accessibilityLabel("Open \(video.channelName)")
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
@@ -1601,5 +1652,24 @@ public struct VideoRowCard: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var channelImage: some View {
+        if let avatarURL {
+            CachedAsyncImage(url: avatarURL, targetPixelSize: 108) {
+                Circle().fill(.secondary.opacity(0.2))
+            }
+        } else {
+            Image(systemName: "person.crop.circle.fill")
+                .resizable()
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func openChannel() {
+        navigator.open(ChannelSummary(id: video.channelId, name: video.channelName, avatarURL: avatarURL))
+        // The card may be in the player's Up Next list, which would hide the channel.
+        engine.isPlayerExpanded = false
     }
 }

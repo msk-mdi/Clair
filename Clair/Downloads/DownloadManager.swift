@@ -21,6 +21,9 @@ public struct DownloadOptions: Codable, Sendable {
     public var maxQuality: Int?
     public var subtitleLanguage: String?
     public var allowsCellular = true
+    /// Whether to save SponsorBlock segments and votes too. Optional for older `pending.json` compatibility.
+    public var includeSponsorBlock: Bool?
+    public var includeDislikes: Bool?
 }
 
 /// A download that failed, shown in the downloads list until dismissed.
@@ -42,6 +45,9 @@ public struct UnlistedFiles: Sendable, Equatable {
 public final class DownloadManager: NSObject {
     public var activeDownloads: [String: ActiveDownloadProgress] = [:]
     public private(set) var failedDownloads: [String: FailedDownload] = [:]
+
+    /// Gets the chapters and segments saved with each download.
+    public var detailsFetcher: OfflineDetailsFetcher?
 
     private var urlSession: URLSession!
     private var hlsSession: AVAssetDownloadURLSession!
@@ -69,7 +75,7 @@ public final class DownloadManager: NSObject {
 
     private struct PendingDownload: Codable {
         let downloadId: String
-        let video: VideoDetails
+        var video: VideoDetails
         let kind: DownloadedMediaKind
         var qualityLabel: String
         let isHLS: Bool
@@ -84,6 +90,14 @@ public final class DownloadManager: NSObject {
         var isRepaired: Bool?
         /// Optional for older `pending.json` compatibility.
         var options: DownloadOptions?
+        var sponsorSegments: [SponsorSegment]?
+        var dislikeInfo: DislikeInfo?
+        /// Chapters and segments are here. Optional for older `pending.json` compatibility.
+        var hasDetails: Bool?
+
+        var details: OfflineDetails {
+            OfflineDetails(video: video, sponsorSegments: sponsorSegments, dislikeInfo: dislikeInfo)
+        }
 
         var fileURL: URL? { storedPath.flatMap(DownloadedItem.fileURL(forStoredPath:)) }
     }
@@ -249,18 +263,9 @@ public final class DownloadManager: NSObject {
         options: DownloadOptions,
         isHLS: Bool = false
     ) -> PendingDownload {
-        // Only what `DownloadedItem` needs: the full details hold the description and related videos.
-        let video = VideoDetails(
-            id: video.id,
-            title: video.title,
-            channelId: video.channelId,
-            channelName: video.channelName,
-            thumbnailURL: video.thumbnailURL ?? video.summary.bestThumbnailURL,
-            durationSeconds: video.durationSeconds
-        )
         return PendingDownload(
             downloadId: UUID().uuidString,
-            video: video,
+            video: video.forOfflineUse,
             kind: kind,
             qualityLabel: qualityLabel,
             isHLS: isHLS,
@@ -273,6 +278,25 @@ public final class DownloadManager: NSObject {
     private func register(_ record: PendingDownload) {
         pending[record.video.id] = record
         activeDownloads[record.video.id] = ActiveDownloadProgress(videoId: record.video.id, title: record.video.title, progress: 0)
+        saveState()
+        // Now, while there is a network; tried again when the download ends if this fails.
+        Task { await fetchDetails(of: record) }
+    }
+
+    private func fetchDetails(of record: PendingDownload) async {
+        guard let detailsFetcher, record.hasDetails != true else { return }
+        let (details, isComplete) = await detailsFetcher.fetch(
+            updating: record.details,
+            includeSponsorBlock: record.options?.includeSponsorBlock ?? false,
+            includeDislikes: record.options?.includeDislikes ?? false
+        )
+        let videoId = record.video.id
+        // Cancelled, or the other attempt got everything, meanwhile.
+        guard let current = pending[videoId], current.downloadId == record.downloadId, current.hasDetails != true else { return }
+        pending[videoId]?.video = details.video.forOfflineUse
+        pending[videoId]?.sponsorSegments = details.sponsorSegments
+        pending[videoId]?.dislikeInfo = details.dislikeInfo
+        pending[videoId]?.hasDetails = isComplete
         saveState()
     }
 
@@ -673,12 +697,14 @@ public final class DownloadManager: NSObject {
                 return
             }
             async let sizeTask = Task.detached(priority: .utility) { Self.directorySize(at: file) }.value
+            async let detailsTask: Void = fetchDetails(of: record)
             var thumbData: Data?
             if let thumbURL = record.video.thumbnailURL {
                 thumbData = try? await URLSession.shared.data(for: URLRequest(url: thumbURL, timeoutInterval: 10)).0
             }
             let sizeBytes = await sizeTask
-            guard pending[videoId]?.downloadId == record.downloadId else { return }
+            await detailsTask
+            guard let details = pending[videoId]?.details, pending[videoId]?.downloadId == record.downloadId else { return }
             guard sizeBytes > 0 else {
                 fail(videoId: videoId, message: "The downloaded file could not be found.")
                 return
@@ -693,7 +719,8 @@ public final class DownloadManager: NSObject {
                 mediaKind: record.kind,
                 qualityLabel: record.qualityLabel,
                 fileSizeBytes: sizeBytes,
-                thumbnailData: thumbData
+                thumbnailData: thumbData,
+                details: details
             )
             modelContext.insert(item)
             do {
