@@ -144,14 +144,15 @@ public final class SyncManager {
             let currentBookmark = bookmark
             let folder = SyncFolder(url: folderURL)
             let contents = try await folder.read(timeout: downloadTimeout)
-            // Sync was turned off or moved to another folder while reading.
+            let base = await Task.detached(priority: .userInitiated) { Self.loadBase() }.value
+            // Sync was turned off or moved to another folder while reading the folder or the base.
             guard bookmark == currentBookmark else { return }
 
             // From here to saving the base there is no suspension, so the library can't change midway.
-            let local = try captureLibrary().recordingDeletions(since: Self.loadBase())
+            let local = try captureLibrary().recordingDeletions(since: base)
             var merged = contents.documents.reduce(local) { $0.merged(with: $1) }
-            try apply(merged)
-            try Self.saveBase(merged)
+            try apply(merged, over: local)
+            if base.map({ !$0.hasSameRecords(as: merged) }) ?? true { try Self.saveBase(merged) }
 
             let ownFile = contents.documents.first { $0.deviceId == merged.deviceId }
             if ownFile.map({ !$0.hasSameRecords(as: merged) }) ?? true {
@@ -214,12 +215,12 @@ public final class SyncManager {
     // MARK: - Last sync result
 
     /// The library as of this device's last sync. Whatever is missing since then was deleted here.
-    private static var baseURL: URL? {
+    private nonisolated static var baseURL: URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("ClairSyncBase.json")
     }
 
-    private static func loadBase() -> SyncDocument? {
+    private nonisolated static func loadBase() -> SyncDocument? {
         guard let url = baseURL, let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(SyncDocument.self, from: data)
     }
@@ -274,11 +275,22 @@ public final class SyncManager {
         )
     }
 
-    private func apply(_ document: SyncDocument) throws {
+    /// `local` is the library as just captured: only the parts that differ from it are fetched and updated.
+    private func apply(_ document: SyncDocument, over local: SyncDocument) throws {
         do {
-            try applyHistory(document.history.live)
-            try applySubscriptions(document.subscriptions.live)
-            try applyPlaylists(document.playlists.live, items: document.playlistItems.live)
+            if document.history.live != local.history.live {
+                try applyHistory(document.history.live)
+            }
+            if document.subscriptions.live != local.subscriptions.live {
+                try applySubscriptions(document.subscriptions.live)
+            }
+            // The count differs when a playlist holds the same video twice: applying removes the duplicate.
+            let itemCount = try context.fetchCount(FetchDescriptor<PlaylistItem>())
+            if document.playlists.live != local.playlists.live
+                || document.playlistItems.live != local.playlistItems.live
+                || itemCount != local.playlistItems.live.count {
+                try applyPlaylists(document.playlists.live, items: document.playlistItems.live)
+            }
             if context.hasChanges { try context.save() }
         } catch {
             context.rollback()
@@ -357,12 +369,13 @@ public final class SyncManager {
             playlists[key] = playlist
         }
 
+        // Changing `items` rewrites the whole relationship, so each playlist is changed once, not once per item.
         var remaining = items
         for (playlistKey, playlist) in playlists {
+            var removed: [PlaylistItem] = []
             for item in playlist.items {
                 guard let record = remaining.removeValue(forKey: "\(playlistKey)/\(item.videoId)") else {
-                    playlist.items.removeAll { $0.id == item.id }
-                    context.delete(item)
+                    removed.append(item)
                     continue
                 }
                 guard record != Self.record(for: item, playlistKey: playlistKey) else { continue }
@@ -374,16 +387,23 @@ public final class SyncManager {
                 item.addedAt = record.addedAt
                 item.sortOrder = record.sortOrder
             }
+            if !removed.isEmpty {
+                let ids = Set(removed.map(\.id))
+                playlist.items.removeAll { ids.contains($0.id) }
+                removed.forEach(context.delete)
+            }
         }
         // Items whose playlist was deleted on another device have no playlist here and are dropped.
-        for record in remaining.values {
-            guard let playlist = playlists[record.playlistKey] else { continue }
-            playlist.items.append(PlaylistItem(
-                videoId: record.videoId, title: record.title, channelId: record.channelId,
-                channelName: record.channelName, thumbnailURLString: record.thumbnailURL,
-                durationSeconds: record.durationSeconds, addedAt: record.addedAt,
-                sortOrder: record.sortOrder, playlist: playlist
-            ))
+        for (playlistKey, records) in Dictionary(grouping: remaining.values, by: \.playlistKey) {
+            guard let playlist = playlists[playlistKey] else { continue }
+            playlist.items.append(contentsOf: records.map { record in
+                PlaylistItem(
+                    videoId: record.videoId, title: record.title, channelId: record.channelId,
+                    channelName: record.channelName, thumbnailURLString: record.thumbnailURL,
+                    durationSeconds: record.durationSeconds, addedAt: record.addedAt,
+                    sortOrder: record.sortOrder
+                )
+            })
         }
     }
 }

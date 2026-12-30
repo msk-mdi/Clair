@@ -12,7 +12,6 @@ public struct FeedView: View {
     @Environment(PlayerEngine.self) private var engine
     @Environment(AppSettings.self) private var settings
     @Query(sort: \SubscribedChannel.name) private var subscriptions: [SubscribedChannel]
-    @Query private var history: [WatchHistoryEntry]
 
     public var onSwitchToSearch: () -> Void
 
@@ -78,10 +77,6 @@ public struct FeedView: View {
                                 .buttonStyle(.borderedProminent)
                         }
                     } else {
-                        let historyProgress = Dictionary(
-                            history.map { ($0.videoId, $0.progress) },
-                            uniquingKeysWith: { first, _ in first }
-                        )
                         let avatars = Dictionary(
                             subscriptions.map { ($0.channelId, $0.avatarURL) },
                             uniquingKeysWith: { first, _ in first }
@@ -91,7 +86,7 @@ public struct FeedView: View {
                                 ForEach(displayedVideos) { video in
                                     VideoRowCard(
                                         video: video,
-                                        watchProgress: historyProgress[video.id],
+                                        showsWatchProgress: true,
                                         fallbackAvatarURL: avatars[video.channelId] ?? nil
                                     )
                                         .onTapGesture {
@@ -136,7 +131,8 @@ public struct FeedView: View {
             .onChange(of: subscriptionIDs) { _, newIDs in
                 if mode == .subscriptions && newIDs != loadedSubscriptionIDs {
                     subscriptionsTask?.cancel()
-                    subscriptionsTask = Task { await loadSubscriptions() }
+                    // Only the list changed: load the new channels, not all of them again.
+                    subscriptionsTask = Task { await loadSubscriptions(maxAge: 3600) }
                 }
             }
         }
@@ -178,7 +174,7 @@ public struct FeedView: View {
         }
     }
 
-    private func loadSubscriptions(force: Bool = false) async {
+    private func loadSubscriptions(force: Bool = false, maxAge: TimeInterval? = nil) async {
         let ids = subscriptionIDs
         guard !ids.isEmpty else {
             subscriptionVideos = []
@@ -188,7 +184,7 @@ public struct FeedView: View {
         isLoading = true
         defer { if mode == .subscriptions && !Task.isCancelled { isLoading = false } }
         do {
-            subscriptionVideos = try await engine.channelRSS.fetchAggregatedFeed(channelIds: ids, forceRefresh: force)
+            subscriptionVideos = try await engine.channelRSS.fetchAggregatedFeed(channelIds: ids, forceRefresh: force, maxAge: maxAge)
             loadedSubscriptionIDs = ids
             errorMessage = nil
         } catch {

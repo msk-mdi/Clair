@@ -17,10 +17,15 @@ public actor ChannelRSSClient {
         self.cacheTTL = cacheTTL
     }
 
-    public func fetchChannelVideos(channelId: String, forceRefresh: Bool = false) async throws -> [VideoSummary] {
+    /// `maxAge` replaces the default lifetime of feeds already in memory.
+    public func fetchChannelVideos(
+        channelId: String,
+        forceRefresh: Bool = false,
+        maxAge: TimeInterval? = nil
+    ) async throws -> [VideoSummary] {
         let now = Date()
         let cached = cache[channelId]
-        if !forceRefresh, let cached, now.timeIntervalSince(cached.fetchedAt) < cacheTTL {
+        if !forceRefresh, let cached, now.timeIntervalSince(cached.fetchedAt) < (maxAge ?? cacheTTL) {
             return cached.videos
         }
 
@@ -28,7 +33,8 @@ public actor ChannelRSSClient {
             return []
         }
         var request = URLRequest(url: url)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
+        // YouTube marks feeds as fresh for up to 15 minutes, which saves reloading them all after a relaunch.
+        request.cachePolicy = forceRefresh ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy
         request.timeoutInterval = 10
         if let etag = cached?.etag {
             request.setValue(etag, forHTTPHeaderField: "If-None-Match")
@@ -74,8 +80,9 @@ public actor ChannelRSSClient {
     /// Channels that fail to load keep their cached videos. Throws only when no channel has anything to show.
     public func fetchAggregatedFeed(
         channelIds: [String],
-        maxConcurrency: Int = 8,
-        forceRefresh: Bool = false
+        maxConcurrency: Int = 24,
+        forceRefresh: Bool = false,
+        maxAge: TimeInterval? = nil
     ) async throws -> [VideoSummary] {
         guard !channelIds.isEmpty else { return [] }
         var allVideos: [VideoSummary] = []
@@ -86,7 +93,7 @@ public actor ChannelRSSClient {
             var iterator = channelIds.makeIterator()
             for _ in 0..<min(maxConcurrency, channelIds.count) {
                 if let id = iterator.next() {
-                    group.addTask { await self.videosOrCached(channelId: id, forceRefresh: forceRefresh) }
+                    group.addTask { await self.videosOrCached(channelId: id, forceRefresh: forceRefresh, maxAge: maxAge) }
                 }
             }
 
@@ -99,7 +106,7 @@ public actor ChannelRSSClient {
                     lastError = error
                 }
                 if let nextId = iterator.next() {
-                    group.addTask { await self.videosOrCached(channelId: nextId, forceRefresh: forceRefresh) }
+                    group.addTask { await self.videosOrCached(channelId: nextId, forceRefresh: forceRefresh, maxAge: maxAge) }
                 }
             }
         }
@@ -111,9 +118,13 @@ public actor ChannelRSSClient {
         return unique.sorted { ($0.publishedDate ?? .distantPast) > ($1.publishedDate ?? .distantPast) }
     }
 
-    private func videosOrCached(channelId: String, forceRefresh: Bool) async -> Result<[VideoSummary], Error> {
+    private func videosOrCached(
+        channelId: String,
+        forceRefresh: Bool,
+        maxAge: TimeInterval?
+    ) async -> Result<[VideoSummary], Error> {
         do {
-            return .success(try await fetchChannelVideos(channelId: channelId, forceRefresh: forceRefresh))
+            return .success(try await fetchChannelVideos(channelId: channelId, forceRefresh: forceRefresh, maxAge: maxAge))
         } catch {
             return cache[channelId].map { .success($0.videos) } ?? .failure(error)
         }

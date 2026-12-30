@@ -10,7 +10,8 @@ private let loaderLogger = Logger(subsystem: "com.clair.Clair", category: "Resou
 public final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
     public static let customScheme = "clair-stream"
 
-    private static let streamingSession: URLSession = {
+    /// Also used to probe streams, so playback starts on a connection that is already open.
+    public static let streamingSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpMaximumConnectionsPerHost = 6
         config.urlCache = nil
@@ -34,6 +35,8 @@ public final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegat
     private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var cachedContentLength: Int64?
     private var inFlightHeadTask: Task<Int64?, Never>?
+    /// Start of the file. AVPlayer asks for 2 bytes first, then for everything from 0.
+    private var headChunk: Data?
 
     public init(originalURL: URL, userAgent: String?, isAudioOnly: Bool = false, onChunkFailure: (@Sendable (Double) -> Void)? = nil) {
         self.originalURL = originalURL
@@ -140,7 +143,7 @@ public final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegat
                     chunkEnd = currentOffset + activeChunkSize - 1
                 }
 
-                let (data, totalLength) = try await fetchRange(start: currentOffset, end: chunkEnd)
+                let (data, totalLength) = try await loadChunk(start: currentOffset, end: chunkEnd)
 
                 if let total = totalLength {
                     setCachedContentLength(total)
@@ -195,6 +198,22 @@ public final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         }
     }
 
+    /// Answers AVPlayer's 2-byte probe with the first chunk's request, then serves that chunk from memory.
+    private func loadChunk(start: Int64, end: Int64) async throws -> (Data, Int64?) {
+        if start == 0, lock.withLock({ headChunk }) == nil {
+            let lastByte = initialChunkSize - 1
+            let headEnd = getCachedContentLength().map { min(lastByte, $0 - 1) } ?? lastByte
+            let (data, total) = try await fetchRange(start: 0, end: headEnd)
+            // Without a total, `handle` takes a short reply for the end of the file: don't serve partial ones.
+            if total != nil { lock.withLock { headChunk = data } }
+            return (data.prefix(Int(min(end + 1, Int64(data.count)))), total)
+        }
+        if let head = lock.withLock({ headChunk }), start < Int64(head.count), let total = getCachedContentLength() {
+            return (head.subdata(in: Int(start)..<Int(min(end + 1, Int64(head.count)))), total)
+        }
+        return try await fetchRange(start: start, end: end)
+    }
+
     private func fetchRange(start: Int64, end: Int64) async throws -> (Data, Int64?) {
         // googlevideo.com prefers the `range=start-end` query parameter over the HTTP Range header
         let requestURL: URL
@@ -214,6 +233,10 @@ public final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegat
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         }
 
+        if getCachedContentLength() == nil, !Task.isCancelled {
+            // AVPlayer can't start without the size: ask for it while the chunk loads.
+            Task { _ = await self.fetchTotalLengthViaHEAD() }
+        }
         let (data, http) = try await dataWithRetry(for: request)
         guard (200...299).contains(http.statusCode) else {
             loaderLogger.error("googlevideo chunk HTTP \(http.statusCode) for range=\(start)-\(end)")

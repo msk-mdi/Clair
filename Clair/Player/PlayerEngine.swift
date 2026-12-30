@@ -76,10 +76,13 @@ public final class PlayerEngine {
     /// Recoveries since playback last ran well, so a dead stream ends in an error instead of a loop.
     private var recoveryAttempts = 0
     private var recoveringGeneration: Int?
+    private var recoveryTask: Task<Void, Never>?
     /// Earliest known position (0...1 of the file) the current streams could not deliver.
     private var unreadableFrom: Double?
     private static let maxRecoveryAttempts = 3
     private static let stallTimeout = 15
+    /// Only a safety net against a crash: pausing, leaving the app and changing video all save at once.
+    private static let historySaveInterval: Double = 30
     private var resourceLoaders: [YouTubeResourceLoader] = []
     private var playbackGeneration: Int = 0
     private var playbackSetupTask: Task<Void, Never>?
@@ -105,7 +108,7 @@ public final class PlayerEngine {
     private var keepsPlayingInBackground = true
 
     public init(
-        innerTube: InnerTubeClient = InnerTubeClient(),
+        innerTube: InnerTubeClient = InnerTubeClient(streamSession: YouTubeResourceLoader.streamingSession),
         channelRSS: ChannelRSSClient = ChannelRSSClient(),
         sponsorBlock: SponsorBlockClient = SponsorBlockClient(),
         returnDislike: ReturnDislikeClient = ReturnDislikeClient()
@@ -258,17 +261,12 @@ public final class PlayerEngine {
             let sbCategories = self.settings?.enabledSponsorCategories ?? []
             let rydEnabled = self.settings?.returnYouTubeDislikeEnabled ?? true
             let innerTubeClient = self.innerTube
-            let sponsorBlockClient = self.sponsorBlock
-            let returnDislikeClient = self.returnDislike
 
             // Kick off /next, SponsorBlock, and Return YouTube Dislike immediately alongside /player.
+            // Each result is shown as soon as it arrives: a slow server must not hold back the others.
             async let nextTask: NextMetadata? = try? await innerTubeClient.fetchNext(videoId: videoId)
-            async let sbTask: [SponsorSegment] = sbEnabled
-                ? await sponsorBlockClient.fetchSegments(videoId: videoId, categories: sbCategories)
-                : []
-            async let rydTask: DislikeInfo? = rydEnabled
-                ? await returnDislikeClient.fetchVotes(videoId: videoId)
-                : nil
+            async let segmentsDone: Void = self.loadSegments(videoId: videoId, enabled: sbEnabled, categories: sbCategories)
+            async let votesDone: Void = self.loadVotes(videoId: videoId, enabled: rydEnabled)
 
             do {
                 let (details, streams) = try await innerTubeClient.fetchPlayer(videoId: videoId)
@@ -290,9 +288,9 @@ public final class PlayerEngine {
                 self.saveWatchHistory(force: true)
 
                 let artworkURL = details.thumbnailURL ?? details.summary.bestThumbnailURL
-                async let artworkTask: UIImage? = self.fetchArtwork(url: artworkURL)
+                async let artworkDone: Void = self.loadArtwork(url: artworkURL)
 
-                let (nextMeta, segments, dislikes, art) = await (nextTask, sbTask, rydTask, artworkTask)
+                let nextMeta = await nextTask
                 guard !Task.isCancelled else { return }
 
                 if let nextMeta, let existing = self.currentVideo {
@@ -300,10 +298,7 @@ public final class PlayerEngine {
                     self.updateCurrentChapter(at: self.currentTime)
                 }
                 self.isLoadingNext = false
-                self.sponsorSegments = segments
-                self.dislikeInfo = dislikes
-                self.artworkImage = art
-                self.updateNowPlayingInfo()
+                _ = await (segmentsDone, votesDone, artworkDone)
             } catch {
                 guard !Task.isCancelled else { return }
                 self.isLoading = false
@@ -311,6 +306,27 @@ public final class PlayerEngine {
                 self.errorMessage = error.localizedDescription
             }
         }
+    }
+
+    private func loadSegments(videoId: String, enabled: Bool, categories: [SponsorCategory]) async {
+        guard enabled else { return }
+        let segments = await sponsorBlock.fetchSegments(videoId: videoId, categories: categories)
+        guard !Task.isCancelled else { return }
+        sponsorSegments = segments
+    }
+
+    private func loadVotes(videoId: String, enabled: Bool) async {
+        guard enabled else { return }
+        let votes = await returnDislike.fetchVotes(videoId: videoId)
+        guard !Task.isCancelled else { return }
+        dislikeInfo = votes
+    }
+
+    private func loadArtwork(url: URL?) async {
+        let image = await fetchArtwork(url: url)
+        guard !Task.isCancelled else { return }
+        artworkImage = image
+        updateNowPlayingInfo()
     }
 
     public func selectQuality(_ quality: VideoQualityPreference) {
@@ -366,8 +382,8 @@ public final class PlayerEngine {
         wantsToPlay = true
         isPlaying = true
         pauseSaveTask?.cancel()
-        if let item = player.currentItem, item.duration.seconds.isFinite, item.duration.seconds > 0,
-           item.currentTime().seconds >= item.duration.seconds - 0.25 {
+        if let item = player.currentItem, let end = playableDuration(of: item),
+           item.currentTime().seconds >= end - 0.25 {
             // Finished: playing from the end would do nothing.
             skippedSegmentIDs = []
             seek(to: 0)
@@ -523,6 +539,8 @@ public final class PlayerEngine {
         playbackSetupTask = nil
         stallMonitorTask?.cancel()
         stallMonitorTask = nil
+        recoveryTask?.cancel()
+        recoveryTask = nil
         unreadableFrom = nil
         statusObservation?.invalidate()
         statusObservation = nil
@@ -677,10 +695,22 @@ public final class PlayerEngine {
                     if !wasReady { Task { await self.loadSubtitles(of: observedItem, generation: generation) } }
                     wasReady = true
                     self.errorMessage = nil
+                    if let end = self.playableDuration(of: observedItem), end < observedItem.duration.seconds {
+                        // Otherwise the player would go on in silence until the declared end.
+                        observedItem.forwardPlaybackEndTime = CMTime(seconds: end, preferredTimescale: 600)
+                    }
                     self.finishPendingSeek(generation: generation)
                 }
             }
         }
+    }
+
+    /// Real length of an item that is ready; nil for live streams.
+    private func playableDuration(of item: AVPlayerItem) -> Double? {
+        let declared = item.duration.seconds
+        guard declared.isFinite, declared > 0 else { return nil }
+        guard activeQuality == .audioOnly else { return declared }
+        return AudioDuration.corrected(declared: declared, videoSeconds: currentVideo?.durationSeconds ?? 0)
     }
 
     /// Seeks again now that the item is ready (a completion handler isn't allowed before), then trusts its clock.
@@ -719,7 +749,7 @@ public final class PlayerEngine {
         recoveringGeneration = generation
         playerLogger.notice("Recovering playback (attempt \(self.recoveryAttempts)): \(reason, privacy: .public)")
 
-        Task { [weak self] in
+        recoveryTask = Task { [weak self] in
             guard let self else { return }
             let result: Result<PlaybackStreams, Error>
             do {
@@ -730,6 +760,8 @@ public final class PlayerEngine {
             // Another video, quality change or stop happened meanwhile.
             guard self.playbackGeneration == generation else { return }
             self.recoveringGeneration = nil
+            // Done: `startPlayback` and `failPlayback` below must not cancel the task they run in.
+            self.recoveryTask = nil
 
             switch result {
             case .success(let streams):
@@ -811,9 +843,12 @@ public final class PlayerEngine {
                 self.isBuffering = status == .waitingToPlayAtSpecifiedRate && self.player.currentItem != nil
                 // Picture in Picture and system interruptions pause AVPlayer without going through `pause()`.
                 if status == .paused, let item = self.player.currentItem, item.status == .readyToPlay {
-                    if self.wantsToPlay { self.systemPausedAt = Date() }
+                    let pausedBySystem = self.wantsToPlay
+                    if pausedBySystem { self.systemPausedAt = Date() }
                     self.wantsToPlay = false
                     self.isPlaying = false
+                    // `pause()` saves by itself, but Picture in Picture and interruptions don't go through it.
+                    if pausedBySystem { self.saveWatchHistory(force: true) }
                 } else if status == .playing {
                     self.wantsToPlay = true
                     self.isPlaying = true
@@ -949,8 +984,7 @@ public final class PlayerEngine {
                 }
 
                 if let item = self.player.currentItem {
-                    let dur = item.duration.seconds
-                    if dur.isFinite && dur > 0 && abs(self.duration - dur) >= 0.5 {
+                    if let dur = self.playableDuration(of: item), abs(self.duration - dur) >= 0.5 {
                         self.duration = dur
                     }
                     if let range = item.loadedTimeRanges.first?.timeRangeValue {
@@ -963,7 +997,7 @@ public final class PlayerEngine {
 
                 self.updateCurrentChapter(at: secs)
                 self.evaluateSponsorBlock(at: secs)
-                if abs(secs - self.lastHistorySaveTime) >= 10 {
+                if abs(secs - self.lastHistorySaveTime) >= Self.historySaveInterval {
                     self.saveWatchHistory(force: false)
                 }
             }
@@ -987,7 +1021,8 @@ public final class PlayerEngine {
     }
 
     private func evaluateSponsorBlock(at time: Double) {
-        guard let settings, settings.sponsorBlockEnabled, !sponsorSegments.isEmpty else {
+        // Segments can arrive before the video: skipping then would be lost when playback starts.
+        guard player.currentItem != nil, let settings, settings.sponsorBlockEnabled, !sponsorSegments.isEmpty else {
             if manualSkipSegment != nil { manualSkipSegment = nil }
             return
         }
@@ -1075,7 +1110,8 @@ public final class PlayerEngine {
 
         if let existing {
             existing.watchedSeconds = currentTime
-            existing.durationSeconds = max(existing.durationSeconds, Int(duration))
+            // Replaced rather than kept at its highest: older versions saved twice the length of audio-only streams.
+            if duration >= 1 { existing.durationSeconds = Int(duration) }
             existing.lastWatchedAt = Date()
         } else {
             let entry = WatchHistoryEntry(

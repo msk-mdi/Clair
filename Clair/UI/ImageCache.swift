@@ -14,12 +14,23 @@ public final class ImageCache: @unchecked Sendable {
     }()
 
     private let lock = NSLock()
-    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    private var inFlight: [String: Load] = [:]
+
+    private struct Load {
+        let task: Task<UIImage?, Never>
+        /// Callers still waiting. When the last one is cancelled (card scrolled past), so is the load.
+        var waiters: Int
+    }
 
     private init() {}
 
     public func cachedImage(for url: URL, targetPixelSize: CGFloat? = nil) -> UIImage? {
         cache.object(forKey: cacheKey(for: url, targetPixelSize: targetPixelSize) as NSString)
+    }
+
+    /// An image `decodedImage(forKey:data:targetPixelSize:)` has already decoded.
+    public func cachedImage(forKey key: String, targetPixelSize: CGFloat) -> UIImage? {
+        cache.object(forKey: "\(key)@\(Int(targetPixelSize))" as NSString)
     }
 
     public func decodedImage(forKey key: String, data: Data, targetPixelSize: CGFloat? = nil) -> UIImage? {
@@ -41,16 +52,30 @@ public final class ImageCache: @unchecked Sendable {
         }
 
         let task = lock.withLock { () -> Task<UIImage?, Never> in
-            if let existing = inFlight[key] { return existing }
+            if let load = inFlight[key] {
+                inFlight[key]?.waiters += 1
+                return load.task
+            }
             let task = makeLoadTask(url: url, key: key, targetPixelSize: targetPixelSize)
-            inFlight[key] = task
+            inFlight[key] = Load(task: task, waiters: 1)
             return task
         }
-        let result = await task.value
-        lock.withLock {
-            if inFlight[key] == task {
-                _ = inFlight.removeValue(forKey: key)
+        let result = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            let isLast = lock.withLock { () -> Bool in
+                guard let load = inFlight[key], load.task == task else { return false }
+                if load.waiters > 1 {
+                    inFlight[key]?.waiters -= 1
+                    return false
+                }
+                inFlight[key] = nil
+                return true
             }
+            if isLast { task.cancel() }
+        }
+        lock.withLock {
+            if inFlight[key]?.task == task { inFlight[key] = nil }
         }
         return result
     }
@@ -66,7 +91,7 @@ public final class ImageCache: @unchecked Sendable {
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 return nil
             }
-            guard let decoded = Self.decode(data: data, maxPixelSize: targetPixelSize) else {
+            guard !Task.isCancelled, let decoded = Self.decode(data: data, maxPixelSize: targetPixelSize) else {
                 return nil
             }
             self?.cache.setObject(decoded, forKey: key as NSString, cost: Self.estimatedCost(of: decoded))

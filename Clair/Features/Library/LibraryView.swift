@@ -7,7 +7,7 @@ public struct LibraryView: View {
     @Environment(PlayerEngine.self) private var engine
     @Environment(\.modelContext) private var modelContext
 
-    @Query(sort: \WatchHistoryEntry.lastWatchedAt, order: .reverse) private var history: [WatchHistoryEntry]
+    @Query(Self.recentHistory) private var history: [WatchHistoryEntry]
     @Query(sort: \DownloadedItem.downloadedAt, order: .reverse) private var downloadedItems: [DownloadedItem]
     @Query(sort: \LocalPlaylist.createdAt) private var playlists: [LocalPlaylist]
     @Query(sort: \SubscribedChannel.name) private var subscriptions: [SubscribedChannel]
@@ -16,6 +16,12 @@ public struct LibraryView: View {
     @State private var importAlertMessage: String?
     @State private var showNewPlaylistAlert = false
     @State private var newPlaylistName = ""
+
+    private static var recentHistory: FetchDescriptor<WatchHistoryEntry> {
+        var descriptor = FetchDescriptor<WatchHistoryEntry>(sortBy: [SortDescriptor(\.lastWatchedAt, order: .reverse)])
+        descriptor.fetchLimit = 10
+        return descriptor
+    }
 
     public init() {}
 
@@ -31,7 +37,7 @@ public struct LibraryView: View {
                     } else {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 12) {
-                                ForEach(history.prefix(10)) { entry in
+                                ForEach(history) { entry in
                                     Button {
                                         engine.play(video: entry.videoSummary, expand: true)
                                     } label: {
@@ -285,6 +291,41 @@ struct WatchHistoryListView: View {
     }
 }
 
+/// Reads and decodes the saved image outside of the list's own updates, off the main thread for the decoding.
+private struct DownloadThumbnail: View {
+    let item: DownloadedItem
+    @State private var image: UIImage?
+
+    private static let pixelSize: CGFloat = 288
+
+    var body: some View {
+        let key = "dl-\(item.videoId)"
+        Group {
+            if let shown = image ?? ImageCache.shared.cachedImage(forKey: key, targetPixelSize: Self.pixelSize) {
+                Image(uiImage: shown)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Color.secondary.opacity(0.2)
+                    .overlay(Image(systemName: item.mediaKind == .audio ? "headphones" : "film"))
+            }
+        }
+        .frame(width: 96, height: 54)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .task(id: item.videoId) {
+            let size = Self.pixelSize
+            if let cached = ImageCache.shared.cachedImage(forKey: key, targetPixelSize: size) {
+                image = cached
+                return
+            }
+            guard let data = item.thumbnailData else { return }
+            image = await Task.detached(priority: .userInitiated) {
+                ImageCache.shared.decodedImage(forKey: key, data: data, targetPixelSize: size)
+            }.value
+        }
+    }
+}
+
 struct DownloadsListView: View {
     @Environment(PlayerEngine.self) private var engine
     @Environment(DownloadManager.self) private var downloads
@@ -346,19 +387,7 @@ struct DownloadsListView: View {
                             engine.playOffline(item: item, expand: true)
                         } label: {
                             HStack(spacing: 12) {
-                                if let data = item.thumbnailData,
-                                   let img = ImageCache.shared.decodedImage(forKey: "dl-\(item.videoId)", data: data, targetPixelSize: 288) {
-                                    Image(uiImage: img)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: 96, height: 54)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                                } else {
-                                    RoundedRectangle(cornerRadius: 8)
-                                        .fill(Color.secondary.opacity(0.2))
-                                        .frame(width: 96, height: 54)
-                                        .overlay(Image(systemName: item.mediaKind == .audio ? "headphones" : "film"))
-                                }
+                                DownloadThumbnail(item: item)
 
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(item.title)

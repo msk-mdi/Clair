@@ -1,11 +1,9 @@
 import SwiftUI
-import SwiftData
 import ClairCore
 
 public struct SearchView: View {
     @Environment(PlayerEngine.self) private var engine
     @Environment(AppSettings.self) private var settings
-    @Query private var history: [WatchHistoryEntry]
 
     @State private var query = ""
     @State private var selectedFilter: SearchFilter = .all
@@ -62,17 +60,13 @@ public struct SearchView: View {
                 } else if hasSearched && filteredItems.isEmpty {
                     ContentUnavailableView.search(text: query)
                 } else {
-                    let historyProgress = Dictionary(
-                        history.map { ($0.videoId, $0.progress) },
-                        uniquingKeysWith: { first, _ in first }
-                    )
                     ScrollView {
                         VStack(spacing: 16) {
                             VideoGrid {
                                 ForEach(filteredItems) { item in
                                     switch item {
                                     case .video(let video):
-                                        VideoRowCard(video: video, watchProgress: historyProgress[video.id])
+                                        VideoRowCard(video: video, showsWatchProgress: true)
                                             .onTapGesture {
                                                 engine.play(video: video, expand: true)
                                             }

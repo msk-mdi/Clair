@@ -31,10 +31,33 @@ final class FeedFallbackTests: XCTestCase {
         XCTAssertEqual(videos.map(\.id), ["vid2"])
     }
 
-    private func makeClient() -> ChannelRSSClient {
+    /// After subscribing to a channel, only its own feed is fetched: `maxAge` accepts the older ones in memory.
+    func testMaxAgeOnlyFetchesChannelsWithoutAFeed() async throws {
+        MockFeedURLProtocol.handler = { $0.url!.absoluteString.hasSuffix("=A") ? Self.feed("old") : nil }
+        let client = makeClient(cacheTTL: 0)
+        _ = try await client.fetchAggregatedFeed(channelIds: ["A"])
+
+        MockFeedURLProtocol.handler = { $0.url!.absoluteString.hasSuffix("=A") ? Self.feed("new") : Self.feed("vidB") }
+        let afterSubscribing = try await client.fetchAggregatedFeed(channelIds: ["A", "B"], maxAge: 3600)
+        XCTAssertEqual(Set(afterSubscribing.map(\.id)), ["old", "vidB"])
+
+        let reloaded = try await client.fetchAggregatedFeed(channelIds: ["A", "B"])
+        XCTAssertEqual(Set(reloaded.map(\.id)), ["new", "vidB"])
+    }
+
+    func testOnlyForcedRefreshesBypassTheHTTPCache() async throws {
+        let client = makeClient(cacheTTL: 0)
+        var policies: [URLRequest.CachePolicy] = []
+        MockFeedURLProtocol.handler = { policies.append($0.cachePolicy); return Self.feed("vid1") }
+        _ = try await client.fetchChannelVideos(channelId: "A")
+        _ = try await client.fetchChannelVideos(channelId: "A", forceRefresh: true)
+        XCTAssertEqual(policies, [.useProtocolCachePolicy, .reloadIgnoringLocalCacheData])
+    }
+
+    private func makeClient(cacheTTL: TimeInterval = 300) -> ChannelRSSClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockFeedURLProtocol.self]
-        return ChannelRSSClient(session: URLSession(configuration: config))
+        return ChannelRSSClient(session: URLSession(configuration: config), cacheTTL: cacheTTL)
     }
 
     private static func feed(_ id: String) -> String {

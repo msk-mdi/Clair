@@ -6,12 +6,16 @@ import ClairCore
 public struct SettingsView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(DownloadManager.self) private var downloads
+    @Environment(SyncManager.self) private var syncManager
     @Environment(\.modelContext) private var modelContext
 
     @Query(sort: \SubscribedChannel.name) private var subscriptions: [SubscribedChannel]
-    @Query private var history: [WatchHistoryEntry]
     @Query private var downloadedItems: [DownloadedItem]
+    /// Tells when the player adds an entry, so the count below stays right.
+    @Query(Self.latestEntryOnly) private var latestHistory: [WatchHistoryEntry]
 
+    /// Counted when needed: a query would keep the whole history loaded.
+    @State private var historyCount = 0
     @State private var showImporter = false
     @State private var statusAlert: String?
     @State private var confirmClearHistory = false
@@ -123,14 +127,17 @@ public struct SettingsView: View {
                 }
 
                 Section {
-                    Button("Clear Watch History (\(history.count))", role: .destructive) {
+                    Button("Clear Watch History (\(historyCount))", role: .destructive) {
                         confirmClearHistory = true
                     }
-                    .disabled(history.isEmpty)
+                    .disabled(historyCount == 0)
                     .confirmationDialog("Clear your watch history?", isPresented: $confirmClearHistory, titleVisibility: .visible) {
                         Button("Clear Watch History", role: .destructive) {
-                            for entry in history { modelContext.delete(entry) }
+                            // One by one: the player checks whether its own entry was deleted.
+                            let entries = (try? modelContext.fetch(FetchDescriptor<WatchHistoryEntry>())) ?? []
+                            entries.forEach(modelContext.delete)
                             try? modelContext.save()
+                            updateHistoryCount()
                             statusAlert = "Watch history cleared."
                         }
                     } message: {
@@ -158,6 +165,9 @@ public struct SettingsView: View {
                     LabeledContent("Version", value: appVersion)
                 }
             }
+            .onAppear { updateHistoryCount() }
+            .onChange(of: syncManager.lastSyncedAt) { updateHistoryCount() }
+            .onChange(of: latestHistory.first?.videoId) { updateHistoryCount() }
             .navigationTitle("Settings")
             .playerChannelDestination()
             .fileImporter(
@@ -176,6 +186,16 @@ public struct SettingsView: View {
                 Text(statusAlert ?? "")
             }
         }
+    }
+
+    private static var latestEntryOnly: FetchDescriptor<WatchHistoryEntry> {
+        var descriptor = FetchDescriptor<WatchHistoryEntry>(sortBy: [SortDescriptor(\.lastWatchedAt, order: .reverse)])
+        descriptor.fetchLimit = 1
+        return descriptor
+    }
+
+    private func updateHistoryCount() {
+        historyCount = (try? modelContext.fetchCount(FetchDescriptor<WatchHistoryEntry>())) ?? 0
     }
 
     /// e.g. "1.1.1 (4)", from the bundle's marketing version and build number.

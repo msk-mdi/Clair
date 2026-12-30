@@ -103,6 +103,8 @@ public struct PlayerOverlayView: View {
     public let onDismiss: () -> Void
     /// Skips by the given number of seconds.
     var onSkip: (Double) -> Void = { _ in }
+    /// True in the mini player, where the controls are transparent but still mounted.
+    var isHidden = false
 
     /// Bumped on each tap so the skip icons spin.
     @State var backSkipTaps = 0
@@ -246,7 +248,7 @@ public struct PlayerOverlayView: View {
                     Spacer()
 
                     // Bottom scrubber & time (isolated subview so 4 Hz currentTime ticks don't re-render top/center controls)
-                    PlayerTimelineBar(showChaptersSheet: $showChaptersSheet)
+                    PlayerTimelineBar(showChaptersSheet: $showChaptersSheet, isActive: !isHidden)
                         .padding(.horizontal, 14)
                         .padding(.bottom, 8)
                         .allowsHitTesting(buttonsAcceptTaps)
@@ -306,11 +308,14 @@ private struct PlayerTimelineBar: View {
     @Environment(PlayerEngine.self) private var engine
     @Environment(AppSettings.self) private var settings
     @Binding var showChaptersSheet: Bool
+    let isActive: Bool
 
     var body: some View {
+        // AVPlayer's own clock isn't observed: a hidden timeline keeps its place without updating 4 times a second.
+        let time = isActive ? engine.currentTime : frozenTime
         VStack(spacing: 4) {
             HStack {
-                Text("\(TimeFormatter.format(seconds: Int(engine.currentTime))) / \(TimeFormatter.format(seconds: Int(engine.duration)))")
+                Text("\(TimeFormatter.format(seconds: Int(time))) / \(TimeFormatter.format(seconds: Int(engine.duration)))")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.white)
 
@@ -354,14 +359,19 @@ private struct PlayerTimelineBar: View {
             }
 
             VideoScrubberBar(
-                currentTime: engine.currentTime,
-                bufferedTime: engine.bufferedTime,
+                currentTime: time,
+                bufferedTime: isActive ? engine.bufferedTime : time,
                 duration: engine.duration,
                 chapters: engine.currentVideo?.chapters ?? [],
                 sponsorSegments: engine.sponsorSegments,
                 onSeek: { engine.seek(to: $0) }
             )
         }
+    }
+
+    private var frozenTime: Double {
+        let seconds = engine.player.currentTime().seconds
+        return seconds.isFinite ? seconds : 0
     }
 }
 
@@ -370,14 +380,8 @@ private struct PlayerTimelineBar: View {
 public struct VideoDetailView: View {
     @Environment(PlayerEngine.self) private var engine
     @Environment(AppSettings.self) private var settings
-    @Environment(DownloadManager.self) private var downloads
     @Environment(AppNavigator.self) private var navigator
-    @Environment(\.modelContext) private var modelContext
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-
-    @Query private var subscriptions: [SubscribedChannel]
-    @Query private var playlists: [LocalPlaylist]
-    @Query private var downloadedItems: [DownloadedItem]
 
     @State private var showControls = true
     /// The last tap opened the mini player: a second quick tap must not seek.
@@ -386,7 +390,6 @@ public struct VideoDetailView: View {
     @State private var showChaptersSheet = false
     @State private var showDescriptionExpanded = false
     @State private var showPlaylistPicker = false
-    @State private var confirmDeleteDownload = false
     /// Set while the comments panel is open.
     @State private var openComments: OpenComments?
     /// 0 = full player, 1 = mini video floating in the bottom-right corner. Follows the finger while
@@ -487,7 +490,6 @@ public struct VideoDetailView: View {
         .onChange(of: engine.currentVideo?.id) { _, _ in
             showDescriptionExpanded = false
             openComments = nil
-            confirmDeleteDownload = false
         }
         .onChange(of: isFullscreen) { _, _ in
             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
@@ -579,7 +581,8 @@ public struct VideoDetailView: View {
                 pipToggleToken: $pipToggleToken,
                 showChaptersSheet: $showChaptersSheet,
                 onDismiss: { settle(expanded: false) },
-                onSkip: { engine.skip(by: $0) }
+                onSkip: { engine.skip(by: $0) },
+                isHidden: collapse == 1
             )
             .opacity(Double(max(0, 1 - collapse * 4)))
             .allowsHitTesting(collapse == 0)
@@ -903,7 +906,7 @@ public struct VideoDetailView: View {
     @ViewBuilder
     private func videoPageSections(_ video: VideoDetails, showsRelated: Bool) -> some View {
         videoHeaderSection(video)
-        actionBar(video)
+        VideoActionBar(video: video, showPlaylistPicker: $showPlaylistPicker)
         descriptionCard(video)
 
         if !video.chapters.isEmpty {
@@ -967,16 +970,7 @@ public struct VideoDetailView: View {
                 .disabled(video.channelId.isEmpty)
                 .accessibilityHint("Opens the channel")
 
-                let isSubscribed = subscriptions.contains { $0.channelId == video.channelId }
-                Button(isSubscribed ? "Subscribed" : "Subscribe") {
-                    toggleSubscription(video)
-                }
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(isSubscribed ? Color(.secondarySystemFill) : Color.primary, in: Capsule())
-                .foregroundStyle(isSubscribed ? Color.primary : Color(.systemBackground))
-                .disabled(video.channelId.isEmpty)
+                SubscribeButton(video: video)
             }
             .padding(.top, 4)
 
@@ -1008,7 +1002,148 @@ public struct VideoDetailView: View {
     }
 
     @ViewBuilder
-    private func actionBar(_ video: VideoDetails) -> some View {
+    private func descriptionCard(_ video: VideoDetails) -> some View {
+        if !video.description.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(video.description)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(showDescriptionExpanded ? nil : 3)
+                Text(showDescriptionExpanded ? "Show less" : "Show more")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+            .onTapGesture {
+                withAnimation { showDescriptionExpanded.toggle() }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func chaptersPreview(_ chapters: [VideoChapter]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Chapters")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Button("See all") { showChaptersSheet = true }
+                    .font(.caption)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(chapters) { ch in
+                        Button {
+                            engine.seek(to: ch.startSeconds)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(ch.formattedStart)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                Text(ch.title)
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(
+                                engine.currentChapter?.id == ch.id
+                                    ? Color.accentColor.opacity(0.2)
+                                    : Color(.secondarySystemBackground),
+                                in: RoundedRectangle(cornerRadius: 10)
+                            )
+                        }
+                        .foregroundStyle(.primary)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func relatedVideosSection(_ related: [VideoSummary]) -> some View {
+        let filtered = settings.hideShorts ? related.filter { !$0.isShort } : related
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Up Next")
+                .font(.subheadline.weight(.semibold))
+            VideoGrid {
+                ForEach(filtered) { item in
+                    VideoRowCard(video: item)
+                        .onTapGesture {
+                            engine.play(video: item, expand: true)
+                        }
+                }
+            }
+        }
+    }
+
+    /// Shrinks the player into the corner and shows the channel in the current tab.
+    private func openChannel(of video: VideoDetails) {
+        navigator.open(ChannelSummary(
+            id: video.channelId,
+            name: video.channelName,
+            avatarURL: video.channelAvatarURL,
+            subscriberCountText: video.subscriberCountText
+        ))
+        settle(expanded: false)
+    }
+}
+
+// MARK: - Library-Dependent Parts of the Player Page
+
+// Separate views, so that dragging the player doesn't search the library on every frame. Don't pass them
+// closures: they would never compare as equal, and SwiftUI would update these views each time.
+
+private struct SubscribeButton: View {
+    let video: VideoDetails
+
+    @Environment(\.modelContext) private var modelContext
+    @Query private var subscriptions: [SubscribedChannel]
+
+    var body: some View {
+        let isSubscribed = subscriptions.contains { $0.channelId == video.channelId }
+        Button(isSubscribed ? "Subscribed" : "Subscribe") {
+            toggleSubscription(video)
+        }
+        .font(.subheadline.weight(.semibold))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(isSubscribed ? Color(.secondarySystemFill) : Color.primary, in: Capsule())
+        .foregroundStyle(isSubscribed ? Color.primary : Color(.systemBackground))
+        .disabled(video.channelId.isEmpty)
+    }
+
+    private func toggleSubscription(_ video: VideoDetails) {
+        guard !video.channelId.isEmpty else { return }
+        if let existing = subscriptions.first(where: { $0.channelId == video.channelId }) {
+            modelContext.delete(existing)
+        } else {
+            let sub = SubscribedChannel(
+                channelId: video.channelId,
+                name: video.channelName,
+                avatarURLString: video.channelAvatarURL?.absoluteString
+            )
+            modelContext.insert(sub)
+        }
+        try? modelContext.save()
+    }
+}
+
+private struct VideoActionBar: View {
+    let video: VideoDetails
+    @Binding var showPlaylistPicker: Bool
+
+    @Environment(PlayerEngine.self) private var engine
+    @Environment(AppSettings.self) private var settings
+    @Environment(DownloadManager.self) private var downloads
+    @Environment(\.modelContext) private var modelContext
+    @Query private var playlists: [LocalPlaylist]
+    @Query private var downloadedItems: [DownloadedItem]
+    @State private var confirmDeleteDownload = false
+
+    var body: some View {
         let download = downloadedItems.first { $0.videoId == video.id }
         let activeProgress = downloads.activeDownloads[video.id]
         let isInWatchLater = playlists.first(where: { $0.isSystemWatchLater })?.items.contains(where: { $0.videoId == video.id }) ?? false
@@ -1130,95 +1265,7 @@ public struct VideoDetailView: View {
             }
             .foregroundStyle(.primary)
         }
-    }
-
-    @ViewBuilder
-    private func descriptionCard(_ video: VideoDetails) -> some View {
-        if !video.description.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(video.description)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(showDescriptionExpanded ? nil : 3)
-                Text(showDescriptionExpanded ? "Show less" : "Show more")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-            .onTapGesture {
-                withAnimation { showDescriptionExpanded.toggle() }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func chaptersPreview(_ chapters: [VideoChapter]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Chapters")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Button("See all") { showChaptersSheet = true }
-                    .font(.caption)
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(chapters) { ch in
-                        Button {
-                            engine.seek(to: ch.startSeconds)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(ch.formattedStart)
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                Text(ch.title)
-                                    .font(.caption.weight(.medium))
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .background(
-                                engine.currentChapter?.id == ch.id
-                                    ? Color.accentColor.opacity(0.2)
-                                    : Color(.secondarySystemBackground),
-                                in: RoundedRectangle(cornerRadius: 10)
-                            )
-                        }
-                        .foregroundStyle(.primary)
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func relatedVideosSection(_ related: [VideoSummary]) -> some View {
-        let filtered = settings.hideShorts ? related.filter { !$0.isShort } : related
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Up Next")
-                .font(.subheadline.weight(.semibold))
-            VideoGrid {
-                ForEach(filtered) { item in
-                    VideoRowCard(video: item)
-                        .onTapGesture {
-                            engine.play(video: item, expand: true)
-                        }
-                }
-            }
-        }
-    }
-
-    /// Shrinks the player into the corner and shows the channel in the current tab.
-    private func openChannel(of video: VideoDetails) {
-        navigator.open(ChannelSummary(
-            id: video.channelId,
-            name: video.channelName,
-            avatarURL: video.channelAvatarURL,
-            subscriberCountText: video.subscriberCountText
-        ))
-        settle(expanded: false)
+        .onChange(of: video.id) { confirmDeleteDownload = false }
     }
 
     private func delete(_ download: DownloadedItem) {
@@ -1228,21 +1275,6 @@ public struct VideoDetailView: View {
         downloads.deleteDownload(download, in: modelContext)
         // Its file is gone: carry on from the same position with the stream.
         if isPlayingIt { engine.load(videoId: videoId, autoPlay: wasPlaying) }
-    }
-
-    private func toggleSubscription(_ video: VideoDetails) {
-        guard !video.channelId.isEmpty else { return }
-        if let existing = subscriptions.first(where: { $0.channelId == video.channelId }) {
-            modelContext.delete(existing)
-        } else {
-            let sub = SubscribedChannel(
-                channelId: video.channelId,
-                name: video.channelName,
-                avatarURLString: video.channelAvatarURL?.absoluteString
-            )
-            modelContext.insert(sub)
-        }
-        try? modelContext.save()
     }
 
     private func toggleWatchLater(_ video: VideoSummary) {
@@ -1566,18 +1598,42 @@ extension View {
     func miniPlayerClearance() -> some View { modifier(MiniPlayerClearance()) }
 }
 
+/// Has its own query, so saving the progress of one video doesn't reload the whole history.
+private struct WatchProgressBar: View {
+    @Query private var entries: [WatchHistoryEntry]
+
+    init(videoId: String) {
+        var descriptor = FetchDescriptor<WatchHistoryEntry>(predicate: #Predicate { $0.videoId == videoId })
+        descriptor.fetchLimit = 1
+        _entries = Query(descriptor)
+    }
+
+    var body: some View {
+        if let progress = entries.first?.progress, progress > 0.02 {
+            ZStack(alignment: .leading) {
+                Rectangle().fill(.black.opacity(0.4))
+                Rectangle()
+                    .fill(.red)
+                    .scaleEffect(x: min(1, max(0, progress)), y: 1, anchor: .leading)
+            }
+            .frame(height: 3)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+        }
+    }
+}
+
 public struct VideoRowCard: View {
     public let video: VideoSummary
-    public var watchProgress: Double? = nil
+    private let showsWatchProgress: Bool
     private let avatarURL: URL?
 
     @Environment(AppNavigator.self) private var navigator
     @Environment(PlayerEngine.self) private var engine
 
     /// `fallbackAvatarURL` is for videos that come without their channel's image, such as those from RSS.
-    public init(video: VideoSummary, watchProgress: Double? = nil, fallbackAvatarURL: URL? = nil) {
+    public init(video: VideoSummary, showsWatchProgress: Bool = false, fallbackAvatarURL: URL? = nil) {
         self.video = video
-        self.watchProgress = watchProgress
+        self.showsWatchProgress = showsWatchProgress
         self.avatarURL = video.channelAvatarURL ?? fallbackAvatarURL
     }
 
@@ -1604,16 +1660,7 @@ public struct VideoRowCard: View {
                         .padding(8)
                 }
 
-                if let progress = watchProgress, progress > 0.02 {
-                    ZStack(alignment: .leading) {
-                        Rectangle().fill(.black.opacity(0.4))
-                        Rectangle()
-                            .fill(.red)
-                            .scaleEffect(x: min(1, max(0, progress)), y: 1, anchor: .leading)
-                    }
-                    .frame(height: 3)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                }
+                if showsWatchProgress { WatchProgressBar(videoId: video.id) }
             }
 
             HStack(alignment: .top, spacing: 10) {

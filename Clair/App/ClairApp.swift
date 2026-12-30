@@ -48,6 +48,7 @@ struct ClairApp: App {
                     downloadManager.detailsFetcher = playerEngine.offlineDetailsFetcher
                     downloadManager.attach(modelContainer.mainContext)
                     ensureWatchLaterPlaylist(in: modelContainer.mainContext)
+                    Task(priority: .utility) { await playerEngine.innerTube.prepare() }
                 }
         }
         .modelContainer(modelContainer)
@@ -70,6 +71,9 @@ struct MainTabView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AppNavigator.self) private var navigator
     @State private var preferredLandscape: UIInterfaceOrientationMask = .landscapeRight
+    /// False after a sync, until the app has really been in the background: Control Center or an alert
+    /// also makes the scene inactive, then active again.
+    @State private var syncsWhenActive = true
 
     var body: some View {
         @Bindable var navigator = navigator
@@ -104,8 +108,13 @@ struct MainTabView: View {
         .animation(.easeOut(duration: 0.2), value: engine.currentVideo == nil)
         .onChange(of: scenePhase, initial: true) { _, phase in
             switch phase {
-            case .active: syncManager.sync()
-            case .background: syncManager.syncInBackground()
+            case .active:
+                guard syncsWhenActive else { break }
+                syncsWhenActive = false
+                syncManager.sync()
+            case .background:
+                syncsWhenActive = true
+                syncManager.syncInBackground()
             default: break
             }
         }

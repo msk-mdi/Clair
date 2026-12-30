@@ -5,12 +5,20 @@ private let innerTubeLogger = Logger(subsystem: "com.clair.Clair", category: "In
 
 public actor InnerTubeClient {
     private let session: URLSession
+    /// Reads media files. Shared with the player, so its first read reuses the connection of the probe.
+    private let streamSession: URLSession
     private let baseURL = "https://www.youtube.com/youtubei/v1"
     private var visitorData: String?
     private var visitorDataTask: Task<String?, Never>?
 
-    public init(session: URLSession = .shared) {
+    public init(session: URLSession = .shared, streamSession: URLSession? = nil) {
         self.session = session
+        self.streamSession = streamSession ?? session
+    }
+
+    /// Gets the visitorData that the first `/player` request needs ahead of time.
+    public func prepare() async {
+        await ensureVisitorData()
     }
 
     private enum PlayerAttemptOutcome: Sendable {
@@ -209,7 +217,7 @@ public actor InnerTubeClient {
         request.timeoutInterval = 6
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await streamSession.data(for: request)
             guard let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode),
                   !data.isEmpty else {
@@ -229,7 +237,7 @@ public actor InnerTubeClient {
         request.httpMethod = "HEAD"
         request.timeoutInterval = 6
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        guard let (_, response) = try? await session.data(for: request),
+        guard let (_, response) = try? await streamSession.data(for: request),
               let http = response as? HTTPURLResponse,
               (200...299).contains(http.statusCode),
               http.expectedContentLength > 0 else { return nil }
@@ -326,14 +334,16 @@ public actor InnerTubeClient {
             return try await fetchBrowse(browseId: "FEwhat_to_watch", continuation: continuation)
         }
 
+        // Started right away, since both feeds are usually empty without an account. Returning early cancels it.
+        async let fallbackSearch = search(query: "featured documentaries technology science music", filter: .videos)
+
         for browseId in ["FEwhat_to_watch", "FEexplore"] {
             if let page = try? await fetchBrowse(browseId: browseId), !page.videos.isEmpty {
                 return page
             }
         }
 
-        let fallbackSearch = try await search(query: "featured documentaries technology science music", filter: .videos)
-        let videos = fallbackSearch.items.compactMap { item -> VideoSummary? in
+        let videos = try await fallbackSearch.items.compactMap { item -> VideoSummary? in
             if case .video(let v) = item { return v }
             return nil
         }
