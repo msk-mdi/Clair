@@ -2,18 +2,18 @@ import SwiftUI
 import SwiftData
 import ClairCore
 
-public struct FeedView: View {
-    public enum FeedMode: String, CaseIterable, Identifiable {
+struct FeedView: View {
+    enum FeedMode: String, CaseIterable, Identifiable {
         case subscriptions = "Subscriptions"
         case discover = "Discover"
-        public var id: String { rawValue }
+        var id: String { rawValue }
     }
 
     @Environment(PlayerEngine.self) private var engine
     @Environment(AppSettings.self) private var settings
     @Query(sort: \SubscribedChannel.name) private var subscriptions: [SubscribedChannel]
 
-    public var onSwitchToSearch: () -> Void
+    let onSwitchToSearch: () -> Void
 
     @State private var mode: FeedMode = .subscriptions
     @State private var subscriptionVideos: [VideoSummary] = []
@@ -26,16 +26,11 @@ public struct FeedView: View {
 
     private var subscriptionIDs: [String] { subscriptions.map(\.channelId) }
 
-    public init(onSwitchToSearch: @escaping () -> Void = {}) {
-        self.onSwitchToSearch = onSwitchToSearch
-    }
-
     private var displayedVideos: [VideoSummary] {
-        let raw = mode == .subscriptions ? subscriptionVideos : (discoverVideos[discoverCategory] ?? [])
-        return settings.hideShorts ? raw.filter { !$0.isShort } : raw
+        settings.visible(mode == .subscriptions ? subscriptionVideos : (discoverVideos[discoverCategory] ?? []))
     }
 
-    public var body: some View {
+    var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 Picker("Feed", selection: $mode) {
@@ -89,9 +84,6 @@ public struct FeedView: View {
                                         showsWatchProgress: true,
                                         fallbackAvatarURL: avatars[video.channelId] ?? nil
                                     )
-                                        .onTapGesture {
-                                            engine.play(video: video, expand: true)
-                                        }
                                 }
                             }
                             .padding(.horizontal)

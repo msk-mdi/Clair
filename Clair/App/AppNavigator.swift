@@ -31,7 +31,7 @@ private struct PlayerChannelDestination: ViewModifier {
                 if requested.id != shownChannelId { channel = requested }
             }
             .navigationDestination(item: $channel) { channel in
-                ChannelDetailView(channelId: channel.id, fallbackChannel: channel)
+                ChannelDetailView(channel: channel)
             }
     }
 }

@@ -8,46 +8,77 @@ import ClairCore
 
 private let downloadLogger = Logger(subsystem: "com.clair.Clair", category: "Downloads")
 
-public struct ActiveDownloadProgress: Identifiable, Sendable {
-    public var id: String { videoId }
-    public let videoId: String
-    public let title: String
-    public var progress: Double
+struct ActiveDownloadProgress: Identifiable, Sendable {
+    var id: String { videoId }
+    let videoId: String
+    let title: String
+    var progress: Double
 }
 
 /// The user's download settings, as they were when a download started.
-public struct DownloadOptions: Codable, Sendable {
+struct DownloadOptions: Codable, Sendable {
     /// e.g. 1080; nil for the best available.
-    public var maxQuality: Int?
-    public var subtitleLanguage: String?
-    public var allowsCellular = true
+    var maxQuality: Int?
+    var subtitleLanguage: String?
+    var allowsCellular = true
     /// Whether to save SponsorBlock segments and votes too. Optional for older `pending.json` compatibility.
-    public var includeSponsorBlock: Bool?
-    public var includeDislikes: Bool?
+    var includeSponsorBlock: Bool?
+    var includeDislikes: Bool?
 }
 
 /// A download that failed, shown in the downloads list until dismissed.
-public struct FailedDownload: Identifiable, Codable, Sendable {
-    public var id: String { videoId }
-    public let videoId: String
-    public let title: String
-    public let message: String
+struct FailedDownload: Identifiable, Codable, Sendable {
+    var id: String { videoId }
+    let videoId: String
+    let title: String
+    let message: String
 }
 
 /// Files on disk that no download refers to.
-public struct UnlistedFiles: Sendable, Equatable {
-    public var urls: [URL] = []
-    public var totalBytes: Int64 = 0
+struct UnlistedFiles: Sendable, Equatable {
+    var urls: [URL] = []
+    var totalBytes: Int64 = 0
+}
+
+/// Stored in `taskDescription` of chunk tasks. HLS tasks carry an `HLSReference`.
+private struct ChunkReference: Sendable {
+    let videoId: String
+    let downloadId: String
+    let index: Int
+
+    var description: String { "\(videoId)|\(downloadId)|\(index)" }
+}
+
+private extension ChunkReference {
+    init?(_ description: String?) {
+        guard let fields = description?.split(separator: "|"), fields.count == 3, let index = Int(fields[2]) else { return nil }
+        self.init(videoId: String(fields[0]), downloadId: String(fields[1]), index: index)
+    }
+}
+
+/// Stored in `taskDescription` of HLS tasks.
+private struct HLSReference: Sendable {
+    let videoId: String
+    let downloadId: String
+
+    var description: String { "hls|\(videoId)|\(downloadId)" }
+}
+
+private extension HLSReference {
+    init?(_ description: String?) {
+        guard let fields = description?.split(separator: "|"), fields.count == 3, fields[0] == "hls" else { return nil }
+        self.init(videoId: String(fields[1]), downloadId: String(fields[2]))
+    }
 }
 
 @MainActor
 @Observable
-public final class DownloadManager: NSObject {
-    public var activeDownloads: [String: ActiveDownloadProgress] = [:]
-    public private(set) var failedDownloads: [String: FailedDownload] = [:]
+final class DownloadManager: NSObject {
+    var activeDownloads: [String: ActiveDownloadProgress] = [:]
+    private(set) var failedDownloads: [String: FailedDownload] = [:]
 
     /// Gets the chapters and segments saved with each download.
-    public var detailsFetcher: OfflineDetailsFetcher?
+    var detailsFetcher: OfflineDetailsFetcher?
 
     private var urlSession: URLSession!
     private var hlsSession: AVAssetDownloadURLSession!
@@ -99,7 +130,7 @@ public final class DownloadManager: NSObject {
             OfflineDetails(video: video, sponsorSegments: sponsorSegments, dislikeInfo: dislikeInfo)
         }
 
-        var fileURL: URL? { storedPath.flatMap(DownloadedItem.fileURL(forStoredPath:)) }
+        var fileURL: URL? { storedPath.map(DownloadedItem.fileURL(forStoredPath:)) }
     }
 
     private struct HLSInterruption {
@@ -141,67 +172,29 @@ public final class DownloadManager: NSObject {
         }
     }
 
-    /// Stored in `taskDescription` of chunk tasks. HLS tasks carry an `HLSReference`.
-    private struct ChunkReference: Sendable {
-        let videoId: String
-        let downloadId: String
-        let index: Int
-
-        init(videoId: String, downloadId: String, index: Int) {
-            self.videoId = videoId
-            self.downloadId = downloadId
-            self.index = index
-        }
-
-        init?(_ description: String?) {
-            guard let fields = description?.split(separator: "|"), fields.count == 3, let index = Int(fields[2]) else { return nil }
-            self.init(videoId: String(fields[0]), downloadId: String(fields[1]), index: index)
-        }
-
-        var description: String { "\(videoId)|\(downloadId)|\(index)" }
-    }
-
-    /// Stored in `taskDescription` of HLS tasks.
-    private struct HLSReference: Sendable {
-        let videoId: String
-        let downloadId: String
-
-        init(videoId: String, downloadId: String) {
-            self.videoId = videoId
-            self.downloadId = downloadId
-        }
-
-        init?(_ description: String?) {
-            guard let fields = description?.split(separator: "|"), fields.count == 3, fields[0] == "hls" else { return nil }
-            self.init(videoId: String(fields[1]), downloadId: String(fields[2]))
-        }
-
-        var description: String { "hls|\(videoId)|\(downloadId)" }
-    }
-
-    public override init() {
+    override init() {
         super.init()
         Self.current = self
         networkMonitor.start(queue: .global(qos: .utility))
         // Before the sessions exist: they report what happened while the app was away as soon as they do.
         restoreState()
 
-        let fileConfig = URLSessionConfiguration.background(withIdentifier: "com.clair.downloads.file")
-        fileConfig.isDiscretionary = false
+        func configuration(_ name: String) -> URLSessionConfiguration {
+            let config = URLSessionConfiguration.background(withIdentifier: "com.clair.downloads.\(name)")
+            config.isDiscretionary = false
+            config.sessionSendsLaunchEvents = true
+            return config
+        }
+        let fileConfig = configuration("file")
         fileConfig.httpMaximumConnectionsPerHost = 4
-        fileConfig.sessionSendsLaunchEvents = true
-        self.urlSession = URLSession(configuration: fileConfig, delegate: self, delegateQueue: nil)
-
-        let hlsConfig = URLSessionConfiguration.background(withIdentifier: "com.clair.downloads.hls")
-        hlsConfig.isDiscretionary = false
-        hlsConfig.sessionSendsLaunchEvents = true
-        self.hlsSession = AVAssetDownloadURLSession(configuration: hlsConfig, assetDownloadDelegate: self, delegateQueue: nil)
+        urlSession = URLSession(configuration: fileConfig, delegate: self, delegateQueue: nil)
+        hlsSession = AVAssetDownloadURLSession(configuration: configuration("hls"), assetDownloadDelegate: self, delegateQueue: nil)
 
         Task { await reconnectTasks() }
     }
 
     /// Gives access to the library, and lists the downloads that finished before it was available.
-    public func attach(_ context: ModelContext) {
+    func attach(_ context: ModelContext) {
         modelContext = context
         for (videoId, record) in pending where record.isComplete {
             finishFile(videoId: videoId)
@@ -210,7 +203,7 @@ public final class DownloadManager: NSObject {
 
     // MARK: - Starting
 
-    public func startDownload(
+    func startDownload(
         video: VideoDetails,
         streams: PlaybackStreams,
         kind: DownloadedMediaKind,
@@ -226,61 +219,40 @@ public final class DownloadManager: NSObject {
             return
         }
 
+        let source: (url: URL, qualityLabel: String)
+        let hlsURL = kind == .video ? streams.hlsManifestURL : nil
         if kind == .audio {
-            guard let audioStream = streams.bestAudioStream else {
+            guard let audio = streams.bestAudioStream else {
                 reportFailure(video: video, message: "This video has no separate audio to download.")
                 return
             }
-            let record = makeRecord(video: video, kind: .audio, qualityLabel: "Audio (M4A)", url: audioStream.url, userAgent: streams.userAgent, options: options)
-            register(record)
-            startFileDownload(record)
+            source = (audio.url, "Audio (M4A)")
+        } else if let hlsURL {
+            // Preferred: every quality, and subtitles.
+            source = (hlsURL, "Video")
+        } else if let progressive = streams.bestProgressiveStream {
+            source = (progressive.url, progressive.qualityLabel ?? "MP4")
+        } else {
+            reportFailure(video: video, message: "This video has no downloadable format.")
             return
         }
 
-        // Video download: prefer HLS AVAssetDownloadTask (every quality, subtitles), fallback to progressive MP4
-        if let hlsURL = streams.hlsManifestURL {
-            let record = makeRecord(video: video, kind: .video, qualityLabel: "Video", url: hlsURL, userAgent: streams.userAgent, options: options, isHLS: true)
-            register(record)
-            startHLSDownload(record)
-            return
-        }
-
-        if let progressive = streams.bestProgressiveStream {
-            let record = makeRecord(video: video, kind: .video, qualityLabel: progressive.qualityLabel ?? "MP4", url: progressive.url, userAgent: streams.userAgent, options: options)
-            register(record)
-            startFileDownload(record)
-            return
-        }
-        reportFailure(video: video, message: "This video has no downloadable format.")
-    }
-
-    private func makeRecord(
-        video: VideoDetails,
-        kind: DownloadedMediaKind,
-        qualityLabel: String,
-        url: URL,
-        userAgent: String?,
-        options: DownloadOptions,
-        isHLS: Bool = false
-    ) -> PendingDownload {
-        return PendingDownload(
+        let record = PendingDownload(
             downloadId: UUID().uuidString,
             video: video.forOfflineUse,
             kind: kind,
-            qualityLabel: qualityLabel,
-            isHLS: isHLS,
-            url: url,
-            userAgent: userAgent,
+            qualityLabel: source.qualityLabel,
+            isHLS: hlsURL != nil,
+            url: source.url,
+            userAgent: streams.userAgent,
             options: options
         )
-    }
-
-    private func register(_ record: PendingDownload) {
-        pending[record.video.id] = record
-        activeDownloads[record.video.id] = ActiveDownloadProgress(videoId: record.video.id, title: record.video.title, progress: 0)
+        pending[video.id] = record
+        activeDownloads[video.id] = ActiveDownloadProgress(videoId: video.id, title: video.title, progress: 0)
         saveState()
         // Now, while there is a network; tried again when the download ends if this fails.
         Task { await fetchDetails(of: record) }
+        record.isHLS ? startHLSDownload(record) : startFileDownload(record)
     }
 
     private func fetchDetails(of record: PendingDownload) async {
@@ -399,10 +371,7 @@ public final class DownloadManager: NSObject {
     }
 
     private func startChunk(_ ref: ChunkReference, of download: FileDownload) {
-        var request = URLRequest(url: download.chunks[ref.index].url)
-        if let userAgent = download.userAgent {
-            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        }
+        var request = URLRequest(url: download.chunks[ref.index].url, userAgent: download.userAgent, timeout: 60)
         request.allowsCellularAccess = download.allowsCellular
         let task = urlSession.downloadTask(with: request)
         task.taskDescription = ref.description
@@ -741,10 +710,10 @@ public final class DownloadManager: NSObject {
         hlsTasks.removeValue(forKey: videoId)
         if let record { hlsInterruptions.removeValue(forKey: record.downloadId) }
         activeDownloads.removeValue(forKey: videoId)
-        clearReportedProgress(for: videoId)
+        lastReportedProgress.withLock { $0[videoId] = nil }
     }
 
-    public func cancelDownload(videoId: String) {
+    func cancelDownload(videoId: String) {
         discard(videoId: videoId)
         saveState()
     }
@@ -761,7 +730,7 @@ public final class DownloadManager: NSObject {
         saveState()
     }
 
-    public func dismissFailure(videoId: String) {
+    func dismissFailure(videoId: String) {
         failedDownloads.removeValue(forKey: videoId)
         saveState()
     }
@@ -882,44 +851,28 @@ public final class DownloadManager: NSObject {
 
     // MARK: - Library
 
-    public func deleteDownload(_ item: DownloadedItem, in context: ModelContext) {
-        let fileURL = item.localFileURL
-        context.delete(item)
-        try? context.save()
-        if let fileURL {
-            Task.detached(priority: .utility) {
-                try? FileManager.default.removeItem(at: fileURL)
-            }
-        }
+    func deleteDownload(_ item: DownloadedItem, in context: ModelContext) {
+        deleteAllDownloads([item], in: context)
     }
 
-    public func deleteAllDownloads(_ items: [DownloadedItem], in context: ModelContext) {
-        let urls = items.compactMap(\.localFileURL)
-        for item in items {
-            context.delete(item)
-        }
+    func deleteAllDownloads(_ items: [DownloadedItem], in context: ModelContext) {
+        let urls = items.map(\.localFileURL)
+        items.forEach(context.delete)
         try? context.save()
-        if !urls.isEmpty {
-            Task.detached(priority: .utility) {
-                let fm = FileManager.default
-                for url in urls {
-                    try? fm.removeItem(at: url)
-                }
-            }
-        }
+        Self.removeInBackground(urls)
     }
 
-    public static func totalStorageBytes(for items: [DownloadedItem]) -> Int64 {
-        items.reduce(0) { $0 + $1.fileSizeBytes }
+    static func formattedStorage(for items: [DownloadedItem]) -> String {
+        ByteCountFormatter.string(fromByteCount: items.reduce(0) { $0 + $1.fileSizeBytes }, countStyle: .file)
     }
 
     // MARK: - Unlisted files
 
     /// Finds downloads left on disk by earlier versions or interrupted runs. Deletes nothing.
-    public func findUnlistedFiles() async -> UnlistedFiles {
+    func findUnlistedFiles() async -> UnlistedFiles {
         guard let modelContext, !isReconnecting,
               let items = try? modelContext.fetch(FetchDescriptor<DownloadedItem>()) else { return UnlistedFiles() }
-        var known = Set((items.compactMap(\.localFileURL) + pending.values.compactMap(\.fileURL)).map(Self.comparablePath))
+        var known = Set((items.map(\.localFileURL) + pending.values.compactMap(\.fileURL)).map(Self.comparablePath))
         if let state = try? Self.downloadsDirectory().appendingPathComponent(Self.stateFileName) {
             known.insert(Self.comparablePath(state))
         }
@@ -953,7 +906,7 @@ public final class DownloadManager: NSObject {
     }
 
     /// Only call this once the user has agreed to it.
-    public func deleteUnlistedFiles(_ files: UnlistedFiles) async {
+    func deleteUnlistedFiles(_ files: UnlistedFiles) async {
         // A file may have been listed since the user was asked.
         let stillUnlisted = Set(await findUnlistedFiles().urls.map(Self.comparablePath))
         let urls = files.urls.filter { stillUnlisted.contains(Self.comparablePath($0)) }
@@ -968,13 +921,7 @@ public final class DownloadManager: NSObject {
     private nonisolated static let partsDirectoryName = "Parts"
 
     private nonisolated static func downloadsDirectory() throws -> URL {
-        let appSupport = try FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )
-        var dir = appSupport.appendingPathComponent("ClairDownloads", isDirectory: true)
+        var dir = URL.applicationSupportDirectory.appending(path: "ClairDownloads", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         // Downloads can be fetched again: keep them out of iCloud and computer backups.
         if (try? dir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup) != true {
@@ -1010,18 +957,10 @@ public final class DownloadManager: NSObject {
 
     private nonisolated static func directorySize(at url: URL) -> Int64 {
         let fm = FileManager.default
-        guard let attrs = try? fm.attributesOfItem(atPath: url.path) else { return 0 }
-        if let type = attrs[.type] as? FileAttributeType, type == .typeRegular {
-            return (attrs[.size] as? Int64) ?? 0
-        }
-        guard let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
-        var total: Int64 = 0
-        for case let fileURL as URL in enumerator {
-            if let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                total += Int64(size)
-            }
-        }
-        return total
+        guard let attributes = try? fm.attributesOfItem(atPath: url.path) else { return 0 }
+        if attributes[.type] as? FileAttributeType == .typeRegular { return fileSize(at: url) }
+        let files = fm.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey])?.compactMap { $0 as? URL } ?? []
+        return files.reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
     }
 
     private nonisolated func shouldPublishProgress(_ progress: Double, for videoId: String) -> Bool {
@@ -1031,14 +970,10 @@ public final class DownloadManager: NSObject {
             return true
         }
     }
-
-    private nonisolated func clearReportedProgress(for videoId: String) {
-        lastReportedProgress.withLock { _ = $0.removeValue(forKey: videoId) }
-    }
 }
 
 extension DownloadManager: URLSessionDownloadDelegate {
-    nonisolated public func urlSession(
+    nonisolated func urlSession(
         _ session: URLSession,
         downloadTask: URLSessionDownloadTask,
         didWriteData bytesWritten: Int64,
@@ -1056,7 +991,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
         }
     }
 
-    nonisolated public func urlSession(
+    nonisolated func urlSession(
         _ session: URLSession,
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
@@ -1081,7 +1016,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
         Task { @MainActor in self.chunkArrived(ref, taskId: taskId, file: file, status: status) }
     }
 
-    nonisolated public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let taskId = task.taskIdentifier
         if let ref = HLSReference(task.taskDescription) {
             Task { @MainActor in self.hlsEnded(ref, taskId: taskId, error: error) }
@@ -1091,7 +1026,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
         }
     }
 
-    nonisolated public func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+    nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         guard let identifier = session.configuration.identifier else { return }
         Task { @MainActor in
             Self.sessionsWithDeliveredEvents.insert(identifier)
@@ -1101,7 +1036,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 }
 
 extension DownloadManager: AVAssetDownloadDelegate {
-    nonisolated public func urlSession(
+    nonisolated func urlSession(
         _ session: URLSession,
         assetDownloadTask: AVAssetDownloadTask,
         didLoad timeRange: CMTimeRange,
@@ -1122,7 +1057,7 @@ extension DownloadManager: AVAssetDownloadDelegate {
         }
     }
 
-    nonisolated public func urlSession(
+    nonisolated func urlSession(
         _ session: URLSession,
         assetDownloadTask: AVAssetDownloadTask,
         willDownloadVariants variants: [AVAssetVariant]
@@ -1134,13 +1069,13 @@ extension DownloadManager: AVAssetDownloadDelegate {
 
     /// The asset must stay at `location`: iOS manages it there.
     @available(iOS 18.0, *)
-    nonisolated public func urlSession(_ session: URLSession, assetDownloadTask: AVAssetDownloadTask, willDownloadTo location: URL) {
+    nonisolated func urlSession(_ session: URLSession, assetDownloadTask: AVAssetDownloadTask, willDownloadTo location: URL) {
         guard let ref = HLSReference(assetDownloadTask.taskDescription) else { return }
         Task { @MainActor in self.hlsLocated(ref, at: location) }
     }
 
     /// Also called for a download that failed or was cancelled: `didCompleteWithError` tells which.
-    nonisolated public func urlSession(
+    nonisolated func urlSession(
         _ session: URLSession,
         assetDownloadTask: AVAssetDownloadTask,
         didFinishDownloadingTo location: URL

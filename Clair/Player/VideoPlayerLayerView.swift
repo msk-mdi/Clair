@@ -2,66 +2,36 @@ import SwiftUI
 import AVKit
 import AVFoundation
 
-public struct VideoPlayerLayerView: UIViewRepresentable {
+struct VideoPlayerLayerView: UIViewRepresentable {
     /// Longest gap between the two taps of a double tap.
     static let doubleTapWindow: TimeInterval = 0.35
 
-    public let player: AVPlayer
-    public let autoStartPiP: Bool
-    public let keepsPlayingInBackground: Bool
-    @Binding public var isPiPActive: Bool
-    @Binding public var pipToggleToken: Int
-    public var onDoubleTapSeek: @MainActor (Double) -> Void
+    let player: AVPlayer
+    let autoStartPiP: Bool
+    let keepsPlayingInBackground: Bool
+    @Binding var isPiPActive: Bool
+    @Binding var pipToggleToken: Int
+    var onDoubleTapSeek: @MainActor (Double) -> Void
     /// Called on the first tap without waiting for a second one, so it also precedes `onDoubleTapSeek`.
-    public var onSingleTap: @MainActor () -> Void
+    var onSingleTap: @MainActor () -> Void
     /// Zoom the video to fill its view (aspect fill, crops edges) instead of fitting it.
-    public var fillsView: Bool
+    var fillsView: Bool
     /// Called once per pinch: true when pinching out (zoom in), false when pinching in.
-    public var onPinchZoom: @MainActor (Bool) -> Void
-    public var onVerticalPan: @MainActor (VerticalPanEvent) -> Void
+    var onPinchZoom: @MainActor (Bool) -> Void
+    var onVerticalPan: @MainActor (PanEvent) -> Void
     /// Mostly-horizontal swipes (x translation); the recognizer only starts when this is set.
-    public var onHorizontalPan: (@MainActor (VerticalPanEvent) -> Void)?
+    var onHorizontalPan: (@MainActor (PanEvent) -> Void)?
     /// Rounded corners set on the UIKit layer: a SwiftUI clip/mask over AVPlayerLayer renders black.
-    public var cornerRadius: CGFloat
+    var cornerRadius: CGFloat
 
-    public enum VerticalPanEvent {
+    enum PanEvent {
         case changed(translation: CGFloat)
         case ended(translation: CGFloat, velocity: CGFloat)
     }
 
-    public init(
-        player: AVPlayer,
-        autoStartPiP: Bool,
-        keepsPlayingInBackground: Bool,
-        isPiPActive: Binding<Bool>,
-        pipToggleToken: Binding<Int>,
-        onDoubleTapSeek: @escaping @MainActor (Double) -> Void = { _ in },
-        onSingleTap: @escaping @MainActor () -> Void = {},
-        fillsView: Bool = false,
-        onPinchZoom: @escaping @MainActor (Bool) -> Void = { _ in },
-        onVerticalPan: @escaping @MainActor (VerticalPanEvent) -> Void = { _ in },
-        onHorizontalPan: (@MainActor (VerticalPanEvent) -> Void)? = nil,
-        cornerRadius: CGFloat = 0
-    ) {
-        self.player = player
-        self.autoStartPiP = autoStartPiP
-        self.keepsPlayingInBackground = keepsPlayingInBackground
-        self._isPiPActive = isPiPActive
-        self._pipToggleToken = pipToggleToken
-        self.onDoubleTapSeek = onDoubleTapSeek
-        self.onSingleTap = onSingleTap
-        self.fillsView = fillsView
-        self.onPinchZoom = onPinchZoom
-        self.onVerticalPan = onVerticalPan
-        self.onHorizontalPan = onHorizontalPan
-        self.cornerRadius = cornerRadius
-    }
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    public func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-
-    public func makeUIView(context: Context) -> PlayerContainerUIView {
+    func makeUIView(context: Context) -> PlayerContainerUIView {
         let view = PlayerContainerUIView()
         view.backgroundColor = .black
         view.clipsToBounds = true
@@ -73,7 +43,7 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
         return view
     }
 
-    public func updateUIView(_ uiView: PlayerContainerUIView, context: Context) {
+    func updateUIView(_ uiView: PlayerContainerUIView, context: Context) {
         if uiView.playerLayer.player !== player && !context.coordinator.isDetachedForBackground {
             uiView.playerLayer.player = player
         }
@@ -96,12 +66,12 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
         }
     }
 
-    public final class PlayerContainerUIView: UIView {
-        public override class var layerClass: AnyClass { AVPlayerLayer.self }
-        public var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    final class PlayerContainerUIView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
     }
 
-    public final class Coordinator: NSObject, AVPictureInPictureControllerDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, AVPictureInPictureControllerDelegate, UIGestureRecognizerDelegate {
         var parent: VideoPlayerLayerView
         var pipController: AVPictureInPictureController?
         var lastPiPToggleToken: Int
@@ -138,29 +108,23 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
         func attachGestures(to view: PlayerContainerUIView) {
             self.containerView = view
             // One recognizer for both: a separate double-tap recognizer would hold back every single tap.
-            let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
-            view.addGestureRecognizer(tap)
+            view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap(_:))))
+            view.addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:))))
 
-            let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
-            view.addGestureRecognizer(pinch)
-
-            let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
-            pan.maximumNumberOfTouches = 1
-            pan.delegate = self
-            view.addGestureRecognizer(pan)
-
-            let hPan = UIPanGestureRecognizer(target: self, action: #selector(handleHorizontalPan(_:)))
-            hPan.maximumNumberOfTouches = 1
-            hPan.delegate = self
-            view.addGestureRecognizer(hPan)
-            horizontalPan = hPan
+            for pan in [verticalPan, horizontalPan] {
+                pan.addTarget(self, action: #selector(handlePan(_:)))
+                pan.maximumNumberOfTouches = 1
+                pan.delegate = self
+                view.addGestureRecognizer(pan)
+            }
         }
 
-        private weak var horizontalPan: UIPanGestureRecognizer?
+        private let verticalPan = UIPanGestureRecognizer()
+        private let horizontalPan = UIPanGestureRecognizer()
 
         /// The vertical pan starts for mostly-vertical swipes, the horizontal one for mostly-horizontal
         /// swipes, and only while `onHorizontalPan` is set.
-        public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
             let v = pan.velocity(in: pan.view)
             if pan === horizontalPan {
@@ -169,16 +133,19 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
             return abs(v.y) > abs(v.x)
         }
 
-        @objc private func handleHorizontalPan(_ gesture: UIPanGestureRecognizer) {
-            guard let handler = parent.onHorizontalPan else { return }
-            let tx = gesture.translation(in: gesture.view?.window).x
+        @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+            let isHorizontal = gesture === horizontalPan
+            let axis = isHorizontal ? \CGPoint.x : \CGPoint.y
+            let handler = isHorizontal ? parent.onHorizontalPan : parent.onVerticalPan
+            let window = gesture.view?.window
+            let translation = gesture.translation(in: window)[keyPath: axis]
             switch gesture.state {
             case .changed:
-                handler(.changed(translation: tx))
+                handler?(.changed(translation: translation))
             case .ended:
-                handler(.ended(translation: tx, velocity: gesture.velocity(in: gesture.view?.window).x))
+                handler?(.ended(translation: translation, velocity: gesture.velocity(in: window)[keyPath: axis]))
             case .cancelled, .failed:
-                handler(.ended(translation: 0, velocity: 0))
+                handler?(.ended(translation: 0, velocity: 0))
             default:
                 break
             }
@@ -213,20 +180,6 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
                 DispatchQueue.main.asyncAfter(deadline: .now() + window, execute: work)
             } else {
                 parent.onSingleTap()
-            }
-        }
-
-        @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
-            let ty = gesture.translation(in: gesture.view?.window).y
-            switch gesture.state {
-            case .changed:
-                parent.onVerticalPan(.changed(translation: ty))
-            case .ended:
-                parent.onVerticalPan(.ended(translation: ty, velocity: gesture.velocity(in: gesture.view?.window).y))
-            case .cancelled, .failed:
-                parent.onVerticalPan(.ended(translation: 0, velocity: 0))
-            default:
-                break
             }
         }
 
@@ -273,11 +226,11 @@ public struct VideoPlayerLayerView: UIViewRepresentable {
 
         // MARK: - AVPictureInPictureControllerDelegate
 
-        nonisolated public func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
             Task { @MainActor in self.parent.isPiPActive = true }
         }
 
-        nonisolated public func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
             Task { @MainActor in self.parent.isPiPActive = false }
         }
     }

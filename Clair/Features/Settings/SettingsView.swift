@@ -1,9 +1,8 @@
 import SwiftUI
 import SwiftData
-import UniformTypeIdentifiers
 import ClairCore
 
-public struct SettingsView: View {
+struct SettingsView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(DownloadManager.self) private var downloads
     @Environment(SyncManager.self) private var syncManager
@@ -23,9 +22,7 @@ public struct SettingsView: View {
 
     private let speedOptions: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
-    public init() {}
-
-    public var body: some View {
+    var body: some View {
         @Bindable var bindableSettings = settings
 
         NavigationStack {
@@ -108,11 +105,7 @@ public struct SettingsView: View {
                 SyncSettingsSection()
 
                 Section("Subscriptions & Backup") {
-                    Button {
-                        showImporter = true
-                    } label: {
-                        Label("Import Subscriptions (CSV / OPML)", systemImage: "square.and.arrow.down")
-                    }
+                    Button("Import Subscriptions (CSV / OPML)", systemImage: "square.and.arrow.down") { showImporter = true }
 
                     if !subscriptions.isEmpty {
                         let channels = subscriptions.map { ImportedChannel(id: $0.channelId, name: $0.name) }
@@ -131,21 +124,12 @@ public struct SettingsView: View {
                         confirmClearHistory = true
                     }
                     .disabled(historyCount == 0)
-                    .confirmationDialog("Clear your watch history?", isPresented: $confirmClearHistory, titleVisibility: .visible) {
-                        Button("Clear Watch History", role: .destructive) {
-                            // One by one: the player checks whether its own entry was deleted.
-                            let entries = (try? modelContext.fetch(FetchDescriptor<WatchHistoryEntry>())) ?? []
-                            entries.forEach(modelContext.delete)
-                            try? modelContext.save()
-                            updateHistoryCount()
-                            statusAlert = "Watch history cleared."
-                        }
-                    } message: {
-                        Text("If sync is on, it is cleared on your other devices too.")
+                    .clearHistoryDialog(isPresented: $confirmClearHistory) {
+                        updateHistoryCount()
+                        statusAlert = "Watch history cleared."
                     }
 
-                    let totalBytes = DownloadManager.totalStorageBytes(for: downloadedItems)
-                    Button("Delete All Downloads (\(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)))", role: .destructive) {
+                    Button("Delete All Downloads (\(DownloadManager.formattedStorage(for: downloadedItems)))", role: .destructive) {
                         confirmDeleteDownloads = true
                     }
                     .disabled(downloadedItems.isEmpty)
@@ -170,21 +154,8 @@ public struct SettingsView: View {
             .onChange(of: latestHistory.first?.videoId) { updateHistoryCount() }
             .navigationTitle("Settings")
             .playerChannelDestination()
-            .fileImporter(
-                isPresented: $showImporter,
-                allowedContentTypes: [.commaSeparatedText, .xml, .plainText],
-                allowsMultipleSelection: false
-            ) { result in
-                handleImport(result)
-            }
-            .alert("Clair", isPresented: Binding(
-                get: { statusAlert != nil },
-                set: { if !$0 { statusAlert = nil } }
-            )) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(statusAlert ?? "")
-            }
+            .subscriptionImporter(isPresented: $showImporter)
+            .messageAlert("Clair", message: $statusAlert)
         }
     }
 
@@ -204,36 +175,6 @@ public struct SettingsView: View {
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
         guard let build = info?["CFBundleVersion"] as? String else { return version }
         return "\(version) (\(build))"
-    }
-
-    private func handleImport(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            guard let url = urls.first else { return }
-            let existing = Set(subscriptions.map(\.channelId))
-            Task {
-                let parsed: [ImportedChannel]? = await Task.detached(priority: .userInitiated) {
-                    let accessed = url.startAccessingSecurityScopedResource()
-                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                    guard let data = try? Data(contentsOf: url) else { return nil }
-                    return TakeoutImporter.parse(data: data)
-                }.value
-
-                guard let imported = parsed else {
-                    statusAlert = "Failed to read file."
-                    return
-                }
-                var added = 0
-                for ch in imported where !existing.contains(ch.id) {
-                    modelContext.insert(SubscribedChannel(channelId: ch.id, name: ch.name))
-                    added += 1
-                }
-                try? modelContext.save()
-                statusAlert = "Imported \(added) new channel\(added == 1 ? "" : "s")."
-            }
-        case .failure(let error):
-            statusAlert = error.localizedDescription
-        }
     }
 }
 

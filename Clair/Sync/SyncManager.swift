@@ -7,16 +7,16 @@ import ClairCore
 /// Access comes from the Files picker, so no iCloud entitlement (paid developer account) is needed.
 @MainActor
 @Observable
-public final class SyncManager {
-    public private(set) var folderName: String?
-    public private(set) var isSyncing = false
-    public private(set) var lastSyncedAt: Date?
+final class SyncManager {
+    private(set) var folderName: String?
+    private(set) var isSyncing = false
+    private(set) var lastSyncedAt: Date?
     /// Names of the other devices found in the folder at the last sync.
-    public private(set) var otherDevices: [String] = []
+    private(set) var otherDevices: [String] = []
     /// A problem or a pending download to show in Settings.
-    public private(set) var statusMessage: String?
+    private(set) var statusMessage: String?
 
-    public var isEnabled: Bool { folderName != nil }
+    var isEnabled: Bool { folderName != nil }
 
     private let context: ModelContext
     private let settings: AppSettings
@@ -42,7 +42,7 @@ public final class SyncManager {
         }
     }
 
-    public init(context: ModelContext, settings: AppSettings, defaults: UserDefaults = .standard) {
+    init(context: ModelContext, settings: AppSettings, defaults: UserDefaults = .standard) {
         self.context = context
         self.settings = settings
         self.defaults = defaults
@@ -53,15 +53,14 @@ public final class SyncManager {
 
     // MARK: - Setup
 
-    public func chooseFolder(_ url: URL) {
+    func chooseFolder(_ url: URL) {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         do {
-            let data = try url.bookmarkData()
-            bookmark = data
+            bookmark = try url.bookmarkData()
             folderName = url.lastPathComponent
-            defaults.set(data, forKey: Keys.bookmark)
-            defaults.set(url.lastPathComponent, forKey: Keys.folderName)
+            defaults.set(bookmark, forKey: Keys.bookmark)
+            defaults.set(folderName, forKey: Keys.folderName)
             sync()
         } catch {
             statusMessage = error.localizedDescription
@@ -69,7 +68,7 @@ public final class SyncManager {
     }
 
     /// Stops syncing on this device. Its library and the files in the folder are kept.
-    public func turnOff() {
+    func turnOff() {
         retryTask?.cancel()
         bookmark = nil
         folderName = nil
@@ -78,18 +77,18 @@ public final class SyncManager {
         statusMessage = nil
         for key in [Keys.bookmark, Keys.folderName, Keys.lastSyncedAt] { defaults.removeObject(forKey: key) }
         // Without it, items removed while sync is off aren't taken for deletions if it's turned on again.
-        if let url = Self.baseURL { try? FileManager.default.removeItem(at: url) }
+        try? FileManager.default.removeItem(at: Self.baseURL)
     }
 
     // MARK: - Sync
 
-    public func sync() {
+    func sync() {
         retriesLeft = 3
         start(downloadTimeout: 8)
     }
 
     /// Syncs as the app leaves the foreground, asking iOS for the time to finish.
-    public func syncInBackground() {
+    func syncInBackground() {
         guard isEnabled else { return }
         retryTask?.cancel()
         retriesLeft = 0
@@ -135,18 +134,18 @@ public final class SyncManager {
     }
 
     private func runOnce(downloadTimeout: TimeInterval) async {
-        guard let activeBookmark = bookmark else { return }
+        guard let bookmark else { return }
         do {
-            let folderURL = try resolveFolder(activeBookmark)
+            let folderURL = try resolveFolder(bookmark)
             guard folderURL.startAccessingSecurityScopedResource() else { throw SyncError.folderUnavailable }
             defer { folderURL.stopAccessingSecurityScopedResource() }
 
-            let currentBookmark = bookmark
+            let currentBookmark = self.bookmark
             let folder = SyncFolder(url: folderURL)
             let contents = try await folder.read(timeout: downloadTimeout)
             let base = await Task.detached(priority: .userInitiated) { Self.loadBase() }.value
             // Sync was turned off or moved to another folder while reading the folder or the base.
-            guard bookmark == currentBookmark else { return }
+            guard self.bookmark == currentBookmark else { return }
 
             // From here to saving the base there is no suspension, so the library can't change midway.
             let local = try captureLibrary().recordingDeletions(since: base)
@@ -159,7 +158,7 @@ public final class SyncManager {
                 merged.savedAt = Date()
                 let document = merged
                 try await Task.detached(priority: .utility) { try folder.write(document) }.value
-                guard bookmark == currentBookmark else { return }
+                guard self.bookmark == currentBookmark else { return }
             }
 
             otherDevices = contents.documents.filter { $0.deviceId != merged.deviceId }.map(\.deviceName).sorted()
@@ -215,20 +214,15 @@ public final class SyncManager {
     // MARK: - Last sync result
 
     /// The library as of this device's last sync. Whatever is missing since then was deleted here.
-    private nonisolated static var baseURL: URL? {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("ClairSyncBase.json")
-    }
+    private nonisolated static let baseURL = URL.applicationSupportDirectory.appendingPathComponent("ClairSyncBase.json")
 
     private nonisolated static func loadBase() -> SyncDocument? {
-        guard let url = baseURL, let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(SyncDocument.self, from: data)
+        try? JSONDecoder().decode(SyncDocument.self, from: Data(contentsOf: baseURL))
     }
 
     private static func saveBase(_ document: SyncDocument) throws {
-        guard let url = baseURL else { return }
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(document).write(to: url, options: .atomic)
+        try FileManager.default.createDirectory(at: baseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(document).write(to: baseURL, options: .atomic)
     }
 
     // MARK: - SwiftData
@@ -279,10 +273,23 @@ public final class SyncManager {
     private func apply(_ document: SyncDocument, over local: SyncDocument) throws {
         do {
             if document.history.live != local.history.live {
-                try applyHistory(document.history.live)
+                try reconcile(document.history.live, key: \.videoId, record: Self.record, make: Self.entry) { entry, record in
+                    entry.title = record.title
+                    entry.channelId = record.channelId
+                    entry.channelName = record.channelName
+                    entry.thumbnailURLString = record.thumbnailURL
+                    entry.durationSeconds = record.durationSeconds
+                    entry.watchedSeconds = record.watchedSeconds
+                    entry.lastWatchedAt = record.lastWatchedAt
+                }
             }
             if document.subscriptions.live != local.subscriptions.live {
-                try applySubscriptions(document.subscriptions.live)
+                try reconcile(document.subscriptions.live, key: \.channelId, record: Self.record, make: Self.channel) { channel, record in
+                    channel.name = record.name
+                    channel.handle = record.handle
+                    channel.avatarURLString = record.avatarURL
+                    channel.subscribedAt = record.subscribedAt
+                }
             }
             // The count differs when a playlist holds the same video twice: applying removes the duplicate.
             let itemCount = try context.fetchCount(FetchDescriptor<PlaylistItem>())
@@ -299,51 +306,39 @@ public final class SyncManager {
         if let records = document.settings?.live { settings.apply(records) }
     }
 
-    private func applyHistory(_ records: [String: SyncedHistoryEntry]) throws {
+    /// Deletes, updates and inserts models so that they match `records`.
+    private func reconcile<Model: PersistentModel, Record: SyncRecord>(
+        _ records: [String: Record],
+        key: KeyPath<Model, String>,
+        record: (Model) -> Record,
+        make: (Record) -> Model,
+        update: (Model, Record) -> Void
+    ) throws {
         var remaining = records
-        for entry in try context.fetch(FetchDescriptor<WatchHistoryEntry>()) {
-            guard let record = remaining.removeValue(forKey: entry.videoId) else {
-                context.delete(entry)
-                continue
+        for model in try context.fetch(FetchDescriptor<Model>()) {
+            if let wanted = remaining.removeValue(forKey: model[keyPath: key]) {
+                if wanted != record(model) { update(model, wanted) }
+            } else {
+                context.delete(model)
             }
-            guard record != Self.record(for: entry) else { continue }
-            entry.title = record.title
-            entry.channelId = record.channelId
-            entry.channelName = record.channelName
-            entry.thumbnailURLString = record.thumbnailURL
-            entry.durationSeconds = record.durationSeconds
-            entry.watchedSeconds = record.watchedSeconds
-            entry.lastWatchedAt = record.lastWatchedAt
         }
-        for record in remaining.values {
-            context.insert(WatchHistoryEntry(
-                videoId: record.videoId, title: record.title, channelId: record.channelId,
-                channelName: record.channelName, thumbnailURLString: record.thumbnailURL,
-                durationSeconds: record.durationSeconds, watchedSeconds: record.watchedSeconds,
-                lastWatchedAt: record.lastWatchedAt
-            ))
-        }
+        remaining.values.forEach { context.insert(make($0)) }
     }
 
-    private func applySubscriptions(_ records: [String: SyncedSubscription]) throws {
-        var remaining = records
-        for channel in try context.fetch(FetchDescriptor<SubscribedChannel>()) {
-            guard let record = remaining.removeValue(forKey: channel.channelId) else {
-                context.delete(channel)
-                continue
-            }
-            guard record != Self.record(for: channel) else { continue }
-            channel.name = record.name
-            channel.handle = record.handle
-            channel.avatarURLString = record.avatarURL
-            channel.subscribedAt = record.subscribedAt
-        }
-        for record in remaining.values {
-            context.insert(SubscribedChannel(
-                channelId: record.channelId, name: record.name, handle: record.handle,
-                avatarURLString: record.avatarURL, subscribedAt: record.subscribedAt
-            ))
-        }
+    private static func entry(for record: SyncedHistoryEntry) -> WatchHistoryEntry {
+        WatchHistoryEntry(
+            videoId: record.videoId, title: record.title, channelId: record.channelId,
+            channelName: record.channelName, thumbnailURLString: record.thumbnailURL,
+            durationSeconds: record.durationSeconds, watchedSeconds: record.watchedSeconds,
+            lastWatchedAt: record.lastWatchedAt
+        )
+    }
+
+    private static func channel(for record: SyncedSubscription) -> SubscribedChannel {
+        SubscribedChannel(
+            channelId: record.channelId, name: record.name, handle: record.handle,
+            avatarURLString: record.avatarURL, subscribedAt: record.subscribedAt
+        )
     }
 
     private func applyPlaylists(_ records: [String: SyncedPlaylist], items: [String: SyncedPlaylistItem]) throws {

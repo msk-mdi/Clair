@@ -3,7 +3,7 @@ import XCTest
 
 final class OfflineDetailsTests: XCTestCase {
     override func tearDown() {
-        MockOfflineURLProtocol.handler = nil
+        MockURLProtocol.reset()
         super.tearDown()
     }
 
@@ -36,21 +36,21 @@ final class OfflineDetailsTests: XCTestCase {
     }
 
     func testFetchWithoutNetworkKeepsWhatWasSaved() async {
-        MockOfflineURLProtocol.handler = { _ in nil }
+        MockURLProtocol.handler = { _ in nil }
         let (details, isComplete) = await makeFetcher().fetch(updating: saved, includeSponsorBlock: true, includeDislikes: true)
         XCTAssertEqual(details, saved)
         XCTAssertFalse(isComplete)
     }
 
     func testFetchReplacesSegmentsAndSkipsWhatIsTurnedOff() async {
-        MockOfflineURLProtocol.handler = { $0.host == "sponsor.ajay.app" ? (404, "") : (200, "{}") }
+        MockURLProtocol.handler = { $0.url?.host == "sponsor.ajay.app" ? (404, "") : (200, "{}") }
         let on = await makeFetcher().fetch(updating: saved, includeSponsorBlock: true, includeDislikes: false)
         XCTAssertEqual(on.details.sponsorSegments, [])
         XCTAssertEqual(on.details.video.chapters, saved.video.chapters)
         XCTAssertTrue(on.isComplete)
 
-        MockOfflineURLProtocol.handler = { url in
-            XCTAssertEqual(url.host, "www.youtube.com")
+        MockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.host, "www.youtube.com")
             return (200, "{}")
         }
         let off = await makeFetcher().fetch(updating: saved, includeSponsorBlock: false, includeDislikes: false)
@@ -59,34 +59,11 @@ final class OfflineDetailsTests: XCTestCase {
     }
 
     private func makeFetcher() -> OfflineDetailsFetcher {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockOfflineURLProtocol.self]
-        let session = URLSession(configuration: config)
+        let session = MockURLProtocol.makeSession()
         return OfflineDetailsFetcher(
             innerTube: InnerTubeClient(session: session),
             sponsorBlock: SponsorBlockClient(session: session),
             returnDislike: ReturnDislikeClient(session: session)
         )
     }
-}
-
-private final class MockOfflineURLProtocol: URLProtocol {
-    /// nil answers as if there were no network.
-    static var handler: ((URL) -> (Int, String)?)?
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        guard let url = request.url, let (status, body) = Self.handler?(url) else {
-            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
-            return
-        }
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
 }

@@ -22,11 +22,7 @@ struct SyncSettingsSection: View {
                 if !sync.otherDevices.isEmpty {
                     LabeledContent("Other Devices", value: sync.otherDevices.joined(separator: ", "))
                 }
-                if let message = sync.statusMessage {
-                    Text(message)
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
-                }
+                statusMessage
                 Button("Sync Now") { sync.sync() }
                     .disabled(sync.isSyncing)
                 Button("Change Folder") { showFolderPicker = true }
@@ -37,16 +33,8 @@ struct SyncSettingsSection: View {
                         Text("Your library stays on this device, and the files in the folder are kept.")
                     }
             } else {
-                Button {
-                    showFolderPicker = true
-                } label: {
-                    Label("Choose Sync Folder", systemImage: "folder.badge.gearshape")
-                }
-                if let message = sync.statusMessage {
-                    Text(message)
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
-                }
+                Button("Choose Sync Folder", systemImage: "folder.badge.gearshape") { showFolderPicker = true }
+                statusMessage
             }
         } header: {
             Text("Sync")
@@ -55,6 +43,15 @@ struct SyncSettingsSection: View {
                 }
         } footer: {
             Text("Pick the same iCloud Drive folder on each device to share history, playlists, subscriptions and settings. Clair syncs when you open or leave the app. Downloads aren't synced.")
+        }
+    }
+
+    @ViewBuilder
+    private var statusMessage: some View {
+        if let message = sync.statusMessage {
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(.orange)
         }
     }
 }

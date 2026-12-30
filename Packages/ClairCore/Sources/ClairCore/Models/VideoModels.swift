@@ -1,18 +1,18 @@
 import Foundation
 
 public struct VideoSummary: Sendable, Codable, Identifiable, Hashable {
-    public let id: String
-    public let title: String
-    public let channelId: String
-    public let channelName: String
-    public let channelAvatarURL: URL?
-    public let thumbnailURL: URL?
-    public let durationSeconds: Int?
-    public let viewCountText: String?
-    public let publishedText: String?
-    public let publishedDate: Date?
-    public let isShort: Bool
-    public let isLive: Bool
+    public var id: String
+    public var title: String
+    public var channelId: String
+    public var channelName: String
+    public var channelAvatarURL: URL?
+    public var thumbnailURL: URL?
+    public var durationSeconds: Int?
+    public var viewCountText: String?
+    public var publishedText: String?
+    public var publishedDate: Date?
+    public var isShort: Bool
+    public var isLive: Bool
 
     public init(
         id: String,
@@ -42,17 +42,14 @@ public struct VideoSummary: Sendable, Codable, Identifiable, Hashable {
         self.isLive = isLive
     }
 
-    public var bestThumbnailURL: URL? {
-        thumbnailURL ?? URL(string: "https://i.ytimg.com/vi/\(id)/hqdefault.jpg")
+    public var bestThumbnailURL: URL? { thumbnailURL ?? Self.defaultThumbnailURL(videoId: id) }
+
+    public static func defaultThumbnailURL(videoId: String) -> URL? {
+        URL(string: "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg")
     }
 
     public var watchURL: URL {
-        var components = URLComponents()
-        components.scheme = "https"
-        components.host = "www.youtube.com"
-        components.path = "/watch"
-        components.queryItems = [URLQueryItem(name: "v", value: id)]
-        return components.url ?? URL(string: "https://www.youtube.com")!
+        URL(string: "https://www.youtube.com/watch")!.appending(queryItems: [URLQueryItem(name: "v", value: id)])
     }
 
     public var formattedDuration: String? {
@@ -63,13 +60,13 @@ public struct VideoSummary: Sendable, Codable, Identifiable, Hashable {
 }
 
 public struct VideoChapter: Sendable, Codable, Identifiable, Hashable {
-    public let id: String
-    public let title: String
-    public let startSeconds: Double
-    public let thumbnailURL: URL?
+    public var id: String
+    public var title: String
+    public var startSeconds: Double
+    public var thumbnailURL: URL?
 
-    public init(id: String? = nil, title: String, startSeconds: Double, thumbnailURL: URL? = nil) {
-        self.id = id ?? "\(Int(startSeconds))-\(title)"
+    init(title: String, startSeconds: Double, thumbnailURL: URL? = nil) {
+        id = "\(Int(startSeconds))-\(title)"
         self.title = title
         self.startSeconds = startSeconds
         self.thumbnailURL = thumbnailURL
@@ -81,159 +78,92 @@ public struct VideoChapter: Sendable, Codable, Identifiable, Hashable {
 }
 
 public struct MediaStream: Sendable, Codable, Hashable {
-    public let itag: Int
-    public let url: URL
-    public let mimeType: String
-    public let qualityLabel: String?
-    public let height: Int?
-    public let bitrate: Int?
-    public let isAudioOnly: Bool
+    public var itag: Int
+    public var url: URL
+    public var mimeType: String
+    public var qualityLabel: String?
+    public var height: Int?
+    public var bitrate: Int?
+    public var isAudioOnly: Bool = false
     /// False for dubbed tracks; nil when the video has a single audio track.
-    public let isDefaultAudio: Bool?
+    public var isDefaultAudio: Bool?
 
-    public init(
-        itag: Int,
-        url: URL,
-        mimeType: String,
-        qualityLabel: String? = nil,
-        height: Int? = nil,
-        bitrate: Int? = nil,
-        isAudioOnly: Bool = false,
-        isDefaultAudio: Bool? = nil
-    ) {
-        self.itag = itag
-        self.url = url
-        self.mimeType = mimeType
-        self.qualityLabel = qualityLabel
-        self.height = height
-        self.bitrate = bitrate
-        self.isAudioOnly = isAudioOnly
-        self.isDefaultAudio = isDefaultAudio
-    }
+    func isType(_ type: String) -> Bool { mimeType.lowercased().contains(type) }
 }
 
 public struct PlaybackStreams: Sendable, Codable, Hashable {
-    public let hlsManifestURL: URL?
-    public let progressiveFormats: [MediaStream]
-    public let adaptiveVideoFormats: [MediaStream]
-    public let adaptiveAudioFormats: [MediaStream]
-    public let userAgent: String?
-
-    public init(
-        hlsManifestURL: URL? = nil,
-        progressiveFormats: [MediaStream] = [],
-        adaptiveVideoFormats: [MediaStream] = [],
-        adaptiveAudioFormats: [MediaStream] = [],
-        userAgent: String? = nil
-    ) {
-        self.hlsManifestURL = hlsManifestURL
-        self.progressiveFormats = progressiveFormats
-        self.adaptiveVideoFormats = adaptiveVideoFormats
-        self.adaptiveAudioFormats = adaptiveAudioFormats
-        self.userAgent = userAgent
-    }
-
-    public func with(hlsManifestURL: URL?, userAgent: String?) -> PlaybackStreams {
-        PlaybackStreams(
-            hlsManifestURL: hlsManifestURL,
-            progressiveFormats: progressiveFormats,
-            adaptiveVideoFormats: adaptiveVideoFormats,
-            adaptiveAudioFormats: adaptiveAudioFormats,
-            userAgent: userAgent
-        )
-    }
+    public var hlsManifestURL: URL?
+    public var progressiveFormats: [MediaStream] = []
+    public var adaptiveVideoFormats: [MediaStream] = []
+    public var adaptiveAudioFormats: [MediaStream] = []
+    public var userAgent: String?
 
     public var bestAudioStream: MediaStream? {
-        let m4a = adaptiveAudioFormats.filter { $0.mimeType.lowercased().contains("audio/mp4") }
+        let m4a = adaptiveAudioFormats.filter { $0.isType("audio/mp4") }
         let playable = m4a.isEmpty ? adaptiveAudioFormats : m4a
         let original = playable.filter { $0.isDefaultAudio == true }
-        let candidates = original.isEmpty ? playable : original
-        return candidates.max { ($0.bitrate ?? 0) < ($1.bitrate ?? 0) }
+        return (original.isEmpty ? playable : original).max { ($0.bitrate ?? 0) < ($1.bitrate ?? 0) }
     }
 
     public var bestProgressiveStream: MediaStream? {
-        let mp4 = progressiveFormats.filter { $0.mimeType.lowercased().contains("video/mp4") }
-        let candidates = mp4.isEmpty ? progressiveFormats : mp4
-        return candidates.max { ($0.height ?? 0) < ($1.height ?? 0) }
+        let mp4 = progressiveFormats.filter { $0.isType("video/mp4") }
+        return (mp4.isEmpty ? progressiveFormats : mp4).max { ($0.height ?? 0) < ($1.height ?? 0) }
     }
 
     public var bestAdaptiveMP4VideoStream: MediaStream? {
-        let h264 = adaptiveVideoFormats.filter {
-            let m = $0.mimeType.lowercased()
-            return m.contains("video/mp4") && m.contains("avc1")
-        }
-        let mp4 = h264.isEmpty ? adaptiveVideoFormats.filter { $0.mimeType.lowercased().contains("video/mp4") } : h264
+        let mp4 = h264Formats.isEmpty ? adaptiveVideoFormats.filter { $0.isType("video/mp4") } : h264Formats
         return mp4.max { ($0.height ?? 0) < ($1.height ?? 0) }
+    }
+
+    private var h264Formats: [MediaStream] {
+        adaptiveVideoFormats.filter { $0.isType("video/mp4") && $0.isType("avc1") }
     }
 
     /// Best video-only H.264 MP4 adaptive stream at or below `maxHeight` (or the smallest one if none fit).
     /// Video-only: must be paired with `bestAudioStream` for sound.
     public func adaptiveMP4VideoStream(maxHeight: Int?) -> MediaStream? {
-        let h264 = adaptiveVideoFormats.filter {
-            let m = $0.mimeType.lowercased()
-            return m.contains("video/mp4") && m.contains("avc1")
-        }
-        guard let maxHeight else {
-            return h264.max { ($0.height ?? 0, $0.bitrate ?? 0) < ($1.height ?? 0, $1.bitrate ?? 0) }
-        }
-        let fitting = h264.filter { ($0.height ?? 0) <= maxHeight }
-        if let best = fitting.max(by: { ($0.height ?? 0, $0.bitrate ?? 0) < ($1.height ?? 0, $1.bitrate ?? 0) }) {
-            return best
-        }
-        return h264.min { ($0.height ?? 0) < ($1.height ?? 0) }
-    }
-
-    public var primaryVideoURL: URL? {
-        hlsManifestURL ?? bestProgressiveStream?.url ?? bestAdaptiveMP4VideoStream?.url
+        h264Formats.filter { ($0.height ?? 0) <= maxHeight ?? .max }
+            .max { ($0.height ?? 0, $0.bitrate ?? 0) < ($1.height ?? 0, $1.bitrate ?? 0) }
+            ?? h264Formats.min { ($0.height ?? 0) < ($1.height ?? 0) }
     }
 
     /// Ordered list of AVPlayer-compatible video URLs to try (HLS first, then progressive MP4, then adaptive H.264 MP4).
     public var playableVideoURLs: [URL] {
-        var urls: [URL] = []
-        if let hls = hlsManifestURL { urls.append(hls) }
-        let mp4Progressive = progressiveFormats
-            .filter { $0.mimeType.lowercased().contains("video/mp4") }
+        let progressive = progressiveFormats
+            .filter { $0.isType("video/mp4") }
             .sorted { ($0.height ?? 0) > ($1.height ?? 0) }
-            .map(\.url)
-        urls.append(contentsOf: mp4Progressive)
-        if let adaptive = bestAdaptiveMP4VideoStream?.url {
-            urls.append(adaptive)
-        }
-        var seen = Set<URL>()
-        return urls.filter { seen.insert($0).inserted }
+        let urls = [hlsManifestURL] + progressive.map(\.url) + [bestAdaptiveMP4VideoStream?.url]
+        return urls.compactMap { $0 }.uniqued(by: \.self)
     }
+}
 
-    public var availableHeights: [Int] {
-        var heights = Set<Int>()
-        for s in progressiveFormats + adaptiveVideoFormats {
-            if let h = s.height, h >= 144 { heights.insert(h) }
-        }
-        if heights.isEmpty, hlsManifestURL != nil {
-            return [360, 480, 720, 1080]
-        }
-        return heights.sorted(by: >)
+extension Sequence {
+    /// Keeps the first element of each key.
+    func uniqued<Key: Hashable>(by key: (Element) -> Key) -> [Element] {
+        var seen = Set<Key>()
+        return filter { seen.insert(key($0)).inserted }
     }
 }
 
 public struct VideoDetails: Sendable, Codable, Identifiable, Hashable {
-    public let id: String
-    public let title: String
-    public let channelId: String
-    public let channelName: String
-    public let channelAvatarURL: URL?
-    public let subscriberCountText: String?
-    public let thumbnailURL: URL?
-    public let durationSeconds: Int
-    public let viewCount: Int?
-    public let viewCountText: String?
-    public let publishedText: String?
-    public let description: String
-    public let isLive: Bool
-    public let chapters: [VideoChapter]
-    public let relatedVideos: [VideoSummary]
+    public var id: String
+    public var title: String
+    public var channelId: String
+    public var channelName: String
+    public var channelAvatarURL: URL?
+    public var subscriberCountText: String?
+    public var thumbnailURL: URL?
+    public var durationSeconds: Int
+    public var viewCount: Int?
+    public var viewCountText: String?
+    public var publishedText: String?
+    public var description: String
+    public var isLive: Bool
+    public var chapters: [VideoChapter]
+    public var relatedVideos: [VideoSummary]
     /// `/next` continuation token for the first page of comments; nil when comments are off or not loaded yet.
-    public let commentsContinuation: String?
-    public let commentCountText: String?
+    public var commentsContinuation: String?
+    public var commentCountText: String?
 
     public init(
         id: String,
@@ -274,44 +204,28 @@ public struct VideoDetails: Sendable, Codable, Identifiable, Hashable {
     }
 
     public func merging(next: NextMetadata) -> VideoDetails {
-        VideoDetails(
-            id: id,
-            title: title,
-            channelId: channelId.isEmpty ? (next.channelId ?? "") : channelId,
-            channelName: channelName,
-            channelAvatarURL: next.channelAvatarURL ?? channelAvatarURL,
-            subscriberCountText: next.subscriberCountText ?? subscriberCountText,
-            thumbnailURL: thumbnailURL,
-            durationSeconds: durationSeconds,
-            viewCount: viewCount,
-            viewCountText: viewCountText ?? next.viewCountText,
-            publishedText: next.publishedText ?? publishedText,
-            description: description,
-            isLive: isLive,
-            chapters: next.chapters.isEmpty ? chapters : next.chapters,
-            relatedVideos: next.relatedVideos.isEmpty ? relatedVideos : next.relatedVideos,
-            commentsContinuation: next.commentsContinuation ?? commentsContinuation,
-            commentCountText: next.commentCountText ?? commentCountText
-        )
+        var merged = self
+        if channelId.isEmpty { merged.channelId = next.channelId ?? "" }
+        merged.channelAvatarURL = next.channelAvatarURL ?? channelAvatarURL
+        merged.subscriberCountText = next.subscriberCountText ?? subscriberCountText
+        merged.viewCountText = viewCountText ?? next.viewCountText
+        merged.publishedText = next.publishedText ?? publishedText
+        if !next.chapters.isEmpty { merged.chapters = next.chapters }
+        if !next.relatedVideos.isEmpty { merged.relatedVideos = next.relatedVideos }
+        merged.commentsContinuation = next.commentsContinuation ?? commentsContinuation
+        merged.commentCountText = next.commentCountText ?? commentCountText
+        return merged
     }
 
     /// What is worth saving with a download: related videos and comments need the network anyway.
     public var forOfflineUse: VideoDetails {
-        VideoDetails(
-            id: id,
-            title: title,
-            channelId: channelId,
-            channelName: channelName,
-            channelAvatarURL: channelAvatarURL,
-            subscriberCountText: subscriberCountText,
-            thumbnailURL: thumbnailURL ?? summary.bestThumbnailURL,
-            durationSeconds: durationSeconds,
-            viewCount: viewCount,
-            viewCountText: viewCountText,
-            publishedText: publishedText,
-            description: description,
-            chapters: chapters
-        )
+        var saved = self
+        saved.thumbnailURL = summary.thumbnailURL
+        saved.isLive = false
+        saved.relatedVideos = []
+        saved.commentsContinuation = nil
+        saved.commentCountText = nil
+        return saved
     }
 
     public var summary: VideoSummary {
@@ -321,57 +235,34 @@ public struct VideoDetails: Sendable, Codable, Identifiable, Hashable {
             channelId: channelId,
             channelName: channelName,
             channelAvatarURL: channelAvatarURL,
-            thumbnailURL: thumbnailURL ?? URL(string: "https://i.ytimg.com/vi/\(id)/hqdefault.jpg"),
+            thumbnailURL: thumbnailURL ?? VideoSummary.defaultThumbnailURL(videoId: id),
             durationSeconds: durationSeconds,
             viewCountText: viewCountText ?? viewCount.map { NumberFormatterHelper.compact($0) + " views" },
             publishedText: publishedText,
-            isShort: false,
             isLive: isLive
         )
     }
 }
 
 public struct NextMetadata: Sendable, Codable, Hashable {
-    public let channelId: String?
-    public let channelAvatarURL: URL?
-    public let subscriberCountText: String?
-    public let viewCountText: String?
-    public let publishedText: String?
-    public let chapters: [VideoChapter]
-    public let relatedVideos: [VideoSummary]
-    public let commentsContinuation: String?
-    public let commentCountText: String?
-
-    public init(
-        channelId: String? = nil,
-        channelAvatarURL: URL? = nil,
-        subscriberCountText: String? = nil,
-        viewCountText: String? = nil,
-        publishedText: String? = nil,
-        chapters: [VideoChapter] = [],
-        relatedVideos: [VideoSummary] = [],
-        commentsContinuation: String? = nil,
-        commentCountText: String? = nil
-    ) {
-        self.channelId = channelId
-        self.channelAvatarURL = channelAvatarURL
-        self.subscriberCountText = subscriberCountText
-        self.viewCountText = viewCountText
-        self.publishedText = publishedText
-        self.chapters = chapters
-        self.relatedVideos = relatedVideos
-        self.commentsContinuation = commentsContinuation
-        self.commentCountText = commentCountText
-    }
+    public var channelId: String?
+    public var channelAvatarURL: URL?
+    public var subscriberCountText: String?
+    public var viewCountText: String?
+    public var publishedText: String?
+    public var chapters: [VideoChapter] = []
+    public var relatedVideos: [VideoSummary] = []
+    public var commentsContinuation: String?
+    public var commentCountText: String?
 }
 
 public struct ChannelSummary: Sendable, Codable, Identifiable, Hashable {
-    public let id: String
-    public let name: String
-    public let handle: String?
-    public let avatarURL: URL?
-    public let subscriberCountText: String?
-    public let descriptionSnippet: String?
+    public var id: String
+    public var name: String
+    public var handle: String?
+    public var avatarURL: URL?
+    public var subscriberCountText: String?
+    public var descriptionSnippet: String?
 
     public init(
         id: String,
@@ -399,9 +290,9 @@ public enum SearchFilter: String, Sendable, CaseIterable, Identifiable {
 
     public var innerTubeParams: String? {
         switch self {
-        case .all: return nil
-        case .videos: return "EgIQAQ%3D%3D"
-        case .channels: return "EgIQAg%3D%3D"
+        case .all: nil
+        case .videos: "EgIQAQ%3D%3D"
+        case .channels: "EgIQAg%3D%3D"
         }
     }
 }
@@ -412,89 +303,47 @@ public enum SearchItem: Sendable, Hashable, Identifiable {
 
     public var id: String {
         switch self {
-        case .video(let v): return "v-\(v.id)"
-        case .channel(let c): return "c-\(c.id)"
+        case .video(let v): "v-\(v.id)"
+        case .channel(let c): "c-\(c.id)"
         }
+    }
+
+    public var video: VideoSummary? {
+        if case .video(let video) = self { return video }
+        return nil
     }
 }
 
 public struct SearchPage: Sendable, Hashable {
-    public let items: [SearchItem]
-    public let continuationToken: String?
-
-    public init(items: [SearchItem], continuationToken: String?) {
-        self.items = items
-        self.continuationToken = continuationToken
-    }
+    public var items: [SearchItem]
+    public var continuationToken: String?
 }
 
 public struct BrowsePage: Sendable, Hashable {
-    public let videos: [VideoSummary]
-    public let channelHeader: ChannelSummary?
-    public let bannerURL: URL?
-    public let continuationToken: String?
-
-    public init(
-        videos: [VideoSummary],
-        channelHeader: ChannelSummary? = nil,
-        bannerURL: URL? = nil,
-        continuationToken: String? = nil
-    ) {
-        self.videos = videos
-        self.channelHeader = channelHeader
-        self.bannerURL = bannerURL
-        self.continuationToken = continuationToken
-    }
+    public var videos: [VideoSummary]
+    public var channelHeader: ChannelSummary?
+    public var bannerURL: URL?
+    public var continuationToken: String?
 }
 
 // MARK: - Comments
 
 public struct VideoComment: Sendable, Hashable, Identifiable {
-    public let id: String
-    public let authorName: String
-    public let authorChannelId: String?
-    public let authorAvatarURL: URL?
-    public let text: String
-    public let publishedText: String?
-    public let likeCountText: String?
-    public let replyCountText: String?
+    public var id: String
+    public var authorName: String
+    public var authorChannelId: String?
+    public var authorAvatarURL: URL?
+    public var text: String
+    public var publishedText: String?
+    public var likeCountText: String?
+    public var replyCountText: String?
     /// Continuation token that loads this thread's replies (top-level comments only).
-    public let repliesContinuation: String?
-    public let isPinned: Bool
+    public var repliesContinuation: String?
+    public var isPinned: Bool = false
     /// The author is the video's uploader.
-    public let isCreator: Bool
-    public let isVerified: Bool
-    public let isHearted: Bool
-
-    public init(
-        id: String,
-        authorName: String,
-        authorChannelId: String? = nil,
-        authorAvatarURL: URL? = nil,
-        text: String,
-        publishedText: String? = nil,
-        likeCountText: String? = nil,
-        replyCountText: String? = nil,
-        repliesContinuation: String? = nil,
-        isPinned: Bool = false,
-        isCreator: Bool = false,
-        isVerified: Bool = false,
-        isHearted: Bool = false
-    ) {
-        self.id = id
-        self.authorName = authorName
-        self.authorChannelId = authorChannelId
-        self.authorAvatarURL = authorAvatarURL
-        self.text = text
-        self.publishedText = publishedText
-        self.likeCountText = likeCountText
-        self.replyCountText = replyCountText
-        self.repliesContinuation = repliesContinuation
-        self.isPinned = isPinned
-        self.isCreator = isCreator
-        self.isVerified = isVerified
-        self.isHearted = isHearted
-    }
+    public var isCreator: Bool = false
+    public var isVerified: Bool = false
+    public var isHearted: Bool = false
 }
 
 public enum CommentSort: String, Sendable, CaseIterable, Identifiable {
@@ -504,24 +353,12 @@ public enum CommentSort: String, Sendable, CaseIterable, Identifiable {
 }
 
 public struct CommentsPage: Sendable, Hashable {
-    public let comments: [VideoComment]
-    public let continuationToken: String?
+    public var comments: [VideoComment]
+    public var continuationToken: String?
     /// Only present on the first page, from the comments header.
-    public let totalCountText: String?
+    public var totalCountText: String?
     /// Continuation tokens that reload the list in another order. Only present on the first page.
-    public let sortTokens: [CommentSort: String]
-
-    public init(
-        comments: [VideoComment],
-        continuationToken: String? = nil,
-        totalCountText: String? = nil,
-        sortTokens: [CommentSort: String] = [:]
-    ) {
-        self.comments = comments
-        self.continuationToken = continuationToken
-        self.totalCountText = totalCountText
-        self.sortTokens = sortTokens
-    }
+    public var sortTokens: [CommentSort: String] = [:]
 }
 
 // MARK: - Discover categories
@@ -529,85 +366,73 @@ public struct CommentsPage: Sendable, Hashable {
 /// A Discover category, backed by one of YouTube's public destination channels
 /// (the old `FE…` category feeds such as `FEtrending` / `FEgaming` now return HTTP 400).
 public enum DiscoverCategory: String, Sendable, CaseIterable, Identifiable, Codable {
-    case home
-    case music
-    case gaming
-    case news
-    case sports
-    case live
-    case learning
-    case fashion
+    case home, music, gaming, news, sports, live, learning, fashion
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
-        case .home: return "For You"
-        case .music: return "Music"
-        case .gaming: return "Gaming"
-        case .news: return "News"
-        case .sports: return "Sports"
-        case .live: return "Live"
-        case .learning: return "Learning"
-        case .fashion: return "Fashion & Beauty"
+        case .home: "For You"
+        case .music: "Music"
+        case .gaming: "Gaming"
+        case .news: "News"
+        case .sports: "Sports"
+        case .live: "Live"
+        case .learning: "Learning"
+        case .fashion: "Fashion & Beauty"
         }
     }
 
     public var systemImage: String {
         switch self {
-        case .home: return "sparkles"
-        case .music: return "music.note"
-        case .gaming: return "gamecontroller"
-        case .news: return "newspaper"
-        case .sports: return "sportscourt"
-        case .live: return "dot.radiowaves.left.and.right"
-        case .learning: return "lightbulb"
-        case .fashion: return "hanger"
+        case .home: "sparkles"
+        case .music: "music.note"
+        case .gaming: "gamecontroller"
+        case .news: "newspaper"
+        case .sports: "sportscourt"
+        case .live: "dot.radiowaves.left.and.right"
+        case .learning: "lightbulb"
+        case .fashion: "hanger"
         }
     }
 
     /// `/browse` id; nil for the home feed, which goes through `fetchDiscoverFeed`'s fallbacks.
     public var browseId: String? {
         switch self {
-        case .home: return nil
-        case .music: return "UC-9-kyTW8ZkZNDHQJ6FgpwQ"
-        case .gaming: return "UCOpNcN46UbXVtpKMrmU4Abg"
-        case .news: return "UCYfdidRxbB8Qhf0Nx7ioOYw"
-        case .sports: return "UCEgdi0XIXXZ-qJOFPf4JSKw"
-        case .live: return "UC4R8DWoMoI7CAwX8_LjQHig"
-        case .learning: return "UCtFRv9O2AHqOZjjynzrv-xg"
-        case .fashion: return "UCrpQ4p1Ql_hG8rKXIKM1MOQ"
+        case .home: nil
+        case .music: "UC-9-kyTW8ZkZNDHQJ6FgpwQ"
+        case .gaming: "UCOpNcN46UbXVtpKMrmU4Abg"
+        case .news: "UCYfdidRxbB8Qhf0Nx7ioOYw"
+        case .sports: "UCEgdi0XIXXZ-qJOFPf4JSKw"
+        case .live: "UC4R8DWoMoI7CAwX8_LjQHig"
+        case .learning: "UCtFRv9O2AHqOZjjynzrv-xg"
+        case .fashion: "UCrpQ4p1Ql_hG8rKXIKM1MOQ"
         }
     }
 }
 
 public enum SponsorCategory: String, Sendable, Codable, CaseIterable, Identifiable {
-    case sponsor = "sponsor"
-    case selfpromo = "selfpromo"
-    case interaction = "interaction"
-    case intro = "intro"
-    case outro = "outro"
-    case preview = "preview"
+    case sponsor, selfpromo, interaction, intro, outro, preview
     case musicOfftopic = "music_offtopic"
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
-        case .sponsor: return "Sponsor"
-        case .selfpromo: return "Self-Promotion"
-        case .interaction: return "Interaction Reminder"
-        case .intro: return "Intro / Intermission"
-        case .outro: return "Outro / Endcards"
-        case .preview: return "Preview / Recap"
-        case .musicOfftopic: return "Non-Music Section"
+        case .sponsor: "Sponsor"
+        case .selfpromo: "Self-Promotion"
+        case .interaction: "Interaction Reminder"
+        case .intro: "Intro / Intermission"
+        case .outro: "Outro / Endcards"
+        case .preview: "Preview / Recap"
+        case .musicOfftopic: "Non-Music Section"
         }
     }
 
     public var defaultAction: SponsorAction {
         switch self {
-        case .sponsor, .selfpromo, .interaction: return .autoSkip
-        case .intro, .outro, .preview, .musicOfftopic: return .manualButton
+        case .sponsor, .selfpromo, .interaction: .autoSkip
+        case .intro, .outro, .preview, .musicOfftopic: .manualButton
         }
     }
 }
@@ -622,19 +447,11 @@ public enum SponsorAction: String, Sendable, Codable, CaseIterable, Identifiable
 
 public struct SponsorSegment: Sendable, Codable, Identifiable, Hashable {
     public var id: String { uuid }
-    public let uuid: String
-    public let category: SponsorCategory
-    public let startTime: Double
-    public let endTime: Double
-    public let actionType: String
-
-    public init(uuid: String, category: SponsorCategory, startTime: Double, endTime: Double, actionType: String = "skip") {
-        self.uuid = uuid
-        self.category = category
-        self.startTime = startTime
-        self.endTime = endTime
-        self.actionType = actionType
-    }
+    public var uuid: String
+    public var category: SponsorCategory
+    public var startTime: Double
+    public var endTime: Double
+    public var actionType: String = "skip"
 
     public func contains(_ time: Double) -> Bool {
         time >= startTime && time < endTime - 0.3
@@ -642,19 +459,11 @@ public struct SponsorSegment: Sendable, Codable, Identifiable, Hashable {
 }
 
 public struct DislikeInfo: Sendable, Codable, Hashable {
-    public let videoId: String
-    public let likes: Int
-    public let dislikes: Int
-    public let rating: Double
-    public let viewCount: Int
-
-    public init(videoId: String, likes: Int, dislikes: Int, rating: Double, viewCount: Int) {
-        self.videoId = videoId
-        self.likes = likes
-        self.dislikes = dislikes
-        self.rating = rating
-        self.viewCount = viewCount
-    }
+    public var videoId: String
+    public var likes: Int
+    public var dislikes: Int
+    public var rating: Double
+    public var viewCount: Int
 
     public var likeRatio: Double {
         let total = likes + dislikes
@@ -664,8 +473,8 @@ public struct DislikeInfo: Sendable, Codable, Hashable {
 }
 
 public struct ImportedChannel: Sendable, Codable, Identifiable, Hashable {
-    public let id: String
-    public let name: String
+    public var id: String
+    public var name: String
 
     public init(id: String, name: String) {
         self.id = id
@@ -686,8 +495,7 @@ public enum TimeFormatter {
     }
 
     public static func parseDuration(_ text: String) -> Int? {
-        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = cleaned.split(separator: ":").compactMap { Int($0) }
+        let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":").compactMap { Int($0) }
         switch parts.count {
         case 2: return parts[0] * 60 + parts[1]
         case 3: return parts[0] * 3600 + parts[1] * 60 + parts[2]
@@ -699,14 +507,10 @@ public enum TimeFormatter {
 public enum NumberFormatterHelper {
     public static func compact(_ count: Int) -> String {
         switch count {
-        case 1_000_000_000...:
-            return String(format: "%.1fB", Double(count) / 1_000_000_000)
-        case 1_000_000...:
-            return String(format: "%.1fM", Double(count) / 1_000_000)
-        case 1_000...:
-            return String(format: "%.1fK", Double(count) / 1_000)
-        default:
-            return "\(count)"
+        case 1_000_000_000...: String(format: "%.1fB", Double(count) / 1_000_000_000)
+        case 1_000_000...: String(format: "%.1fM", Double(count) / 1_000_000)
+        case 1_000...: String(format: "%.1fK", Double(count) / 1_000)
+        default: "\(count)"
         }
     }
 }

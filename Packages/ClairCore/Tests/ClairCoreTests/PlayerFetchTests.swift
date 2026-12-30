@@ -3,7 +3,7 @@ import XCTest
 
 final class PlayerFetchTests: XCTestCase {
     override func tearDown() {
-        MockPlayerURLProtocol.handler = nil
+        MockURLProtocol.reset()
         super.tearDown()
     }
 
@@ -17,7 +17,7 @@ final class PlayerFetchTests: XCTestCase {
     }
 
     func testFetchPlayerGetsVisitorDataBeforeAskingForVisionOSHLS() async throws {
-        MockPlayerURLProtocol.handler = { request in
+        MockURLProtocol.handler = { request in
             let url = request.url!.absoluteString
             if url.contains("/visitor_id") { return (200, #"{"responseContext":{"visitorData":"VD1"}}"#) }
             if url.contains("/player") {
@@ -36,7 +36,7 @@ final class PlayerFetchTests: XCTestCase {
 
     func testFetchPlayerReplacesRejectedVisitorData() async throws {
         let counter = Counter()
-        MockPlayerURLProtocol.handler = { request in
+        MockURLProtocol.handler = { request in
             let url = request.url!.absoluteString
             if url.contains("/visitor_id") {
                 return (200, #"{"responseContext":{"visitorData":"VD\#(counter.next())"}}"#)
@@ -54,7 +54,7 @@ final class PlayerFetchTests: XCTestCase {
     /// Unreadable last HLS segment, and a progressive file without `clen` that is cut off after its start:
     /// neither may be selected over the ANDROID stream that reads to the end.
     func testFetchPlayerRejectsStreamsThatOnlyServeTheirStart() async throws {
-        MockPlayerURLProtocol.handler = { request in
+        MockURLProtocol.handler = { request in
             let url = request.url!.absoluteString
             if url.contains("/visitor_id") { return (200, #"{"responseContext":{"visitorData":"VD"}}"#) }
             if url.contains("/player") {
@@ -91,7 +91,7 @@ final class PlayerFetchTests: XCTestCase {
     func testFetchPlayerStopsPromptlyWhenCancelledDuringFallbacks() async {
         let requestCount = Counter()
         let taskHolder = TaskHolder()
-        MockPlayerURLProtocol.handler = { request in
+        MockURLProtocol.handler = { request in
             let url = request.url!.absoluteString
             if url.contains("/visitor_id") { return (200, #"{"responseContext":{"visitorData":"VD1"}}"#) }
             if url.contains("/player") {
@@ -120,7 +120,7 @@ final class PlayerFetchTests: XCTestCase {
 
     func testFetchChannelVideosContinuationIssuesOnlyOneRequest() async throws {
         let requestCount = Counter()
-        MockPlayerURLProtocol.handler = { _ in
+        MockURLProtocol.handler = { _ in
             _ = requestCount.next()
             return (200, #"{"contents":{}}"#)
         }
@@ -128,7 +128,7 @@ final class PlayerFetchTests: XCTestCase {
         XCTAssertTrue(page.videos.isEmpty)
         XCTAssertEqual(requestCount.current, 1)
 
-        MockPlayerURLProtocol.handler = { _ in
+        MockURLProtocol.handler = { _ in
             _ = requestCount.next()
             return (500, "")
         }
@@ -141,7 +141,7 @@ final class PlayerFetchTests: XCTestCase {
     }
 
     func testFetchDiscoverFeedSearchFallbackDropsSearchContinuationToken() async throws {
-        MockPlayerURLProtocol.handler = { request in
+        MockURLProtocol.handler = { request in
             let url = request.url!.absoluteString
             if url.contains("/browse") { return (400, "") }
             if url.contains("/search") {
@@ -157,9 +157,7 @@ final class PlayerFetchTests: XCTestCase {
     // MARK: - Helpers
 
     private func makeClient() -> InnerTubeClient {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockPlayerURLProtocol.self]
-        return InnerTubeClient(session: URLSession(configuration: config))
+        return InnerTubeClient(session: MockURLProtocol.makeSession())
     }
 
     private static func progressive(_ url: String) -> String {
@@ -205,28 +203,4 @@ private final class TaskHolder: @unchecked Sendable {
         lock.unlock()
         target?.cancel()
     }
-}
-
-private final class MockPlayerURLProtocol: URLProtocol {
-    static var handler: ((URLRequest) -> (Int, String))?
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        guard let (status, body) = Self.handler?(request) else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
-            return
-        }
-        let data = Data(body.utf8)
-        let response = HTTPURLResponse(
-            url: request.url!, statusCode: status, httpVersion: nil,
-            headerFields: ["Content-Length": "\(data.count)"]
-        )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        if request.httpMethod != "HEAD" { client?.urlProtocol(self, didLoad: data) }
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
 }

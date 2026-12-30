@@ -1,16 +1,13 @@
 import SwiftUI
-import SwiftData
 import ClairCore
 
-public struct ChannelDetailView: View {
-    public let channelId: String
-    public let fallbackChannel: ChannelSummary?
+struct ChannelDetailView: View {
+    /// What is known of the channel before its page is loaded.
+    let channel: ChannelSummary
 
     @Environment(PlayerEngine.self) private var engine
     @Environment(AppSettings.self) private var settings
-    @Environment(\.modelContext) private var modelContext
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Query private var subscriptions: [SubscribedChannel]
 
     @State private var channelHeader: ChannelSummary?
     @State private var bannerURL: URL?
@@ -21,24 +18,10 @@ public struct ChannelDetailView: View {
     @State private var isLoadingMore = false
     @State private var errorMessage: String?
 
-    public init(channelId: String, fallbackChannel: ChannelSummary? = nil) {
-        self.channelId = channelId
-        self.fallbackChannel = fallbackChannel
-    }
+    private var channelId: String { channel.id }
+    private var activeChannel: ChannelSummary { channelHeader ?? channel }
 
-    private var activeChannel: ChannelSummary {
-        channelHeader ?? fallbackChannel ?? ChannelSummary(id: channelId, name: "Channel")
-    }
-
-    private var isSubscribed: Bool {
-        subscriptions.contains { $0.channelId == channelId }
-    }
-
-    private var displayedVideos: [VideoSummary] {
-        settings.hideShorts ? videos.filter { !$0.isShort } : videos
-    }
-
-    public var body: some View {
+    var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if let bannerURL {
@@ -48,19 +31,13 @@ public struct ChannelDetailView: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: horizontalSizeClass == .regular ? 190 : 110)
                         .overlay {
-                            CachedAsyncImage(url: bannerURL, targetPixelSize: horizontalSizeClass == .regular ? 2400 : 1200) {
-                                Color.clear
-                            }
+                            CachedAsyncImage(url: bannerURL, targetPixelSize: horizontalSizeClass == .regular ? 2400 : 1200) { Color.clear }
                         }
                         .clipped()
                 }
 
                 HStack(spacing: 14) {
-                    CachedAsyncImage(url: activeChannel.avatarURL, targetPixelSize: 192) {
-                        Circle().fill(.secondary.opacity(0.25))
-                    }
-                    .frame(width: 64, height: 64)
-                    .clipShape(Circle())
+                    AvatarImage(url: activeChannel.avatarURL, size: 64)
 
                     VStack(alignment: .leading, spacing: 4) {
                         Text(activeChannel.name)
@@ -79,14 +56,7 @@ public struct ChannelDetailView: View {
 
                     Spacer()
 
-                    Button(isSubscribed ? "Subscribed" : "Subscribe") {
-                        toggleSubscription()
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(isSubscribed ? Color(.secondarySystemFill) : Color.primary, in: Capsule())
-                    .foregroundStyle(isSubscribed ? Color.primary : Color(.systemBackground))
+                    SubscribeButton(channel: activeChannel)
                 }
                 .padding(.horizontal)
 
@@ -108,12 +78,7 @@ public struct ChannelDetailView: View {
                 } else {
                     VStack(spacing: 18) {
                         VideoGrid {
-                            ForEach(displayedVideos) { video in
-                                VideoRowCard(video: video)
-                                    .onTapGesture {
-                                        engine.play(video: video, expand: true)
-                                    }
-                            }
+                            ForEach(settings.visible(videos)) { VideoRowCard(video: $0) }
                         }
 
                         if continuationToken != nil {
@@ -154,18 +119,12 @@ public struct ChannelDetailView: View {
         do {
             let page = try await engine.innerTube.fetchChannelVideos(channelId: channelId)
             loadedChannelId = channelId
-            if let header = page.channelHeader {
-                channelHeader = ChannelSummary(
-                    id: header.id.isEmpty ? (fallbackChannel?.id ?? channelId) : header.id,
-                    name: header.name,
-                    handle: header.handle ?? fallbackChannel?.handle,
-                    avatarURL: header.avatarURL ?? fallbackChannel?.avatarURL,
-                    subscriberCountText: header.subscriberCountText ?? fallbackChannel?.subscriberCountText,
-                    descriptionSnippet: header.descriptionSnippet ?? fallbackChannel?.descriptionSnippet
-                )
-            } else {
-                channelHeader = fallbackChannel
-            }
+            var header = page.channelHeader ?? channel
+            header.id = channelId
+            header.handle = header.handle ?? channel.handle
+            header.avatarURL = header.avatarURL ?? channel.avatarURL
+            header.subscriberCountText = header.subscriberCountText ?? channel.subscriberCountText
+            channelHeader = header
             bannerURL = page.bannerURL
             videos = page.videos
             continuationToken = page.continuationToken
@@ -186,20 +145,5 @@ public struct ChannelDetailView: View {
                 .map { InnerTubeParsers.fillingChannel(of: $0, from: activeChannel) })
             continuationToken = page.continuationToken
         }
-    }
-
-    private func toggleSubscription() {
-        if let existing = subscriptions.first(where: { $0.channelId == channelId }) {
-            modelContext.delete(existing)
-        } else {
-            let sub = SubscribedChannel(
-                channelId: channelId,
-                name: activeChannel.name,
-                handle: activeChannel.handle,
-                avatarURLString: activeChannel.avatarURL?.absoluteString
-            )
-            modelContext.insert(sub)
-        }
-        try? modelContext.save()
     }
 }

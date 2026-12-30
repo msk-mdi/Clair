@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 import ClairCore
 
-public enum VideoQualityPreference: String, CaseIterable, Identifiable, Codable, Sendable {
+enum VideoQualityPreference: String, CaseIterable, Identifiable, Codable, Sendable {
     case auto = "Auto"
     case p2160 = "2160p"
     case p1440 = "1440p"
@@ -12,23 +12,13 @@ public enum VideoQualityPreference: String, CaseIterable, Identifiable, Codable,
     case p360 = "360p"
     case audioOnly = "Audio Only"
 
-    public var id: String { rawValue }
+    var id: String { rawValue }
 
     /// Max video height for adaptive stream selection (nil = best available).
-    public var maxHeight: Int? {
-        switch self {
-        case .auto, .audioOnly: return nil
-        case .p2160: return 2160
-        case .p1440: return 1440
-        case .p1080: return 1080
-        case .p720: return 720
-        case .p480: return 480
-        case .p360: return 360
-        }
+    var maxHeight: Int? {
+        rawValue.hasSuffix("p") ? Int(rawValue.dropLast()) : nil
     }
-}
 
-extension VideoQualityPreference {
     /// The qualities offered for video downloads.
     static let downloadCases = allCases.filter { $0 != .audioOnly }
 
@@ -37,65 +27,66 @@ extension VideoQualityPreference {
 
 @MainActor
 @Observable
-public final class AppSettings {
+final class AppSettings {
     private let defaults: UserDefaults
 
-    public var hideShorts: Bool {
+    var hideShorts: Bool {
         didSet { save(hideShorts, forKey: Keys.hideShorts, changed: hideShorts != oldValue) }
     }
 
-    public var preferredQuality: VideoQualityPreference {
+    var preferredQuality: VideoQualityPreference {
         didSet { save(preferredQuality.rawValue, forKey: Keys.preferredQuality, changed: preferredQuality != oldValue) }
     }
 
-    public var defaultPlaybackSpeed: Float {
+    var defaultPlaybackSpeed: Float {
         didSet { save(defaultPlaybackSpeed, forKey: Keys.defaultPlaybackSpeed, changed: defaultPlaybackSpeed != oldValue) }
     }
 
-    public var autoStartPiP: Bool {
+    var autoStartPiP: Bool {
         didSet { save(autoStartPiP, forKey: Keys.autoStartPiP, changed: autoStartPiP != oldValue) }
     }
 
     /// In fullscreen, zoom the video to fill the screen (crops the edges) instead of showing bars.
-    public var fullscreenZoomToFill: Bool {
+    var fullscreenZoomToFill: Bool {
         didSet { save(fullscreenZoomToFill, forKey: Keys.fullscreenZoomToFill, changed: fullscreenZoomToFill != oldValue) }
     }
 
-    public var backgroundAudioEnabled: Bool {
+    var backgroundAudioEnabled: Bool {
         didSet { save(backgroundAudioEnabled, forKey: Keys.backgroundAudioEnabled, changed: backgroundAudioEnabled != oldValue) }
     }
 
-    public var sponsorBlockEnabled: Bool {
+    var sponsorBlockEnabled: Bool {
         didSet { save(sponsorBlockEnabled, forKey: Keys.sponsorBlockEnabled, changed: sponsorBlockEnabled != oldValue) }
     }
 
-    public var sponsorBlockActions: [SponsorCategory: SponsorAction] {
+    var sponsorBlockActions: [SponsorCategory: SponsorAction] {
         didSet {
-            saveSponsorActions()
+            let raw = sponsorBlockActions.map { ($0.rawValue, $1.rawValue) }
+            defaults.set(Dictionary(uniqueKeysWithValues: raw), forKey: Keys.sponsorBlockActions)
             for category in SponsorCategory.allCases where sponsorBlockActions[category] != oldValue[category] {
                 modificationDates[Keys.sponsorAction(category)] = Date()
             }
         }
     }
 
-    public var returnYouTubeDislikeEnabled: Bool {
+    var returnYouTubeDislikeEnabled: Bool {
         didSet { save(returnYouTubeDislikeEnabled, forKey: Keys.returnYouTubeDislikeEnabled, changed: returnYouTubeDislikeEnabled != oldValue) }
     }
 
-    public var downloadQuality: VideoQualityPreference {
+    var downloadQuality: VideoQualityPreference {
         didSet { save(downloadQuality.rawValue, forKey: Keys.downloadQuality, changed: downloadQuality != oldValue) }
     }
 
     /// Language code of the subtitles saved with video downloads; nil for none.
-    public var downloadSubtitleLanguage: String? {
+    var downloadSubtitleLanguage: String? {
         didSet { save(downloadSubtitleLanguage, forKey: Keys.downloadSubtitleLanguage, changed: downloadSubtitleLanguage != oldValue) }
     }
 
-    public var downloadOverCellular: Bool {
+    var downloadOverCellular: Bool {
         didSet { save(downloadOverCellular, forKey: Keys.downloadOverCellular, changed: downloadOverCellular != oldValue) }
     }
 
-    public var downloadOptions: DownloadOptions {
+    var downloadOptions: DownloadOptions {
         DownloadOptions(
             maxQuality: downloadQuality.maxHeight,
             subtitleLanguage: downloadSubtitleLanguage,
@@ -105,7 +96,7 @@ public final class AppSettings {
         )
     }
 
-    public var recentSearches: [String] {
+    var recentSearches: [String] {
         didSet { defaults.set(recentSearches, forKey: Keys.recentSearches) }
     }
 
@@ -134,7 +125,7 @@ public final class AppSettings {
         static func sponsorAction(_ category: SponsorCategory) -> String { "\(sponsorBlockActions).\(category.rawValue)" }
     }
 
-    public init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.hideShorts = defaults.object(forKey: Keys.hideShorts) as? Bool ?? true
         self.preferredQuality = (defaults.string(forKey: Keys.preferredQuality).flatMap(VideoQualityPreference.init(rawValue:))) ?? .auto
@@ -150,16 +141,10 @@ public final class AppSettings {
         self.downloadOverCellular = defaults.object(forKey: Keys.downloadOverCellular) as? Bool ?? true
         self.recentSearches = defaults.stringArray(forKey: Keys.recentSearches) ?? []
 
-        var actions: [SponsorCategory: SponsorAction] = [:]
-        if let rawDict = defaults.dictionary(forKey: Keys.sponsorBlockActions) as? [String: String] {
-            for category in SponsorCategory.allCases {
-                actions[category] = rawDict[category.rawValue].flatMap(SponsorAction.init(rawValue:)) ?? category.defaultAction
-            }
-        } else {
-            for category in SponsorCategory.allCases {
-                actions[category] = category.defaultAction
-            }
-        }
+        let savedActions = defaults.dictionary(forKey: Keys.sponsorBlockActions) as? [String: String] ?? [:]
+        let actions = Dictionary(uniqueKeysWithValues: SponsorCategory.allCases.map {
+            ($0, savedActions[$0.rawValue].flatMap(SponsorAction.init(rawValue:)) ?? $0.defaultAction)
+        })
         self.sponsorBlockActions = actions
 
         if let dates = defaults.dictionary(forKey: Keys.modificationDates) as? [String: Date] {
@@ -174,29 +159,30 @@ public final class AppSettings {
         }
     }
 
-    public func action(for category: SponsorCategory) -> SponsorAction {
+    func action(for category: SponsorCategory) -> SponsorAction {
         sponsorBlockActions[category] ?? category.defaultAction
     }
 
-    public func setAction(_ action: SponsorAction, for category: SponsorCategory) {
+    func setAction(_ action: SponsorAction, for category: SponsorCategory) {
         sponsorBlockActions[category] = action
     }
 
-    public var enabledSponsorCategories: [SponsorCategory] {
+    var enabledSponsorCategories: [SponsorCategory] {
         guard sponsorBlockEnabled else { return [] }
         return SponsorCategory.allCases.filter { action(for: $0) != .disabled }
     }
 
-    public func recordSearch(_ query: String) {
+    /// The videos to show: without the Shorts when they are hidden.
+    func visible(_ videos: [VideoSummary]) -> [VideoSummary] {
+        hideShorts ? videos.filter { !$0.isShort } : videos
+    }
+
+    func recordSearch(_ query: String) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         var updated = recentSearches.filter { $0.caseInsensitiveCompare(trimmed) != .orderedSame }
         updated.insert(trimmed, at: 0)
         recentSearches = Array(updated.prefix(15))
-    }
-
-    public func clearRecentSearches() {
-        recentSearches = []
     }
 
     private func save(_ value: Any?, forKey key: String, changed: Bool) {
@@ -217,17 +203,17 @@ public final class AppSettings {
     private static func field<Value: LosslessStringConvertible>(
         _ key: String, _ path: ReferenceWritableKeyPath<AppSettings, Value>
     ) -> SyncedField {
-        SyncedField(key: key, read: { $0[keyPath: path].description }, write: { settings, text in
+        SyncedField(key: key, read: { $0[keyPath: path].description }) { settings, text in
             if let value = Value(text) { settings[keyPath: path] = value }
-        })
+        }
     }
 
     private static func qualityField(
         _ key: String, _ path: ReferenceWritableKeyPath<AppSettings, VideoQualityPreference>
     ) -> SyncedField {
-        SyncedField(key: key, read: { $0[keyPath: path].rawValue }, write: { settings, text in
+        SyncedField(key: key, read: { $0[keyPath: path].rawValue }) { settings, text in
             if let value = VideoQualityPreference(rawValue: text) { settings[keyPath: path] = value }
-        })
+        }
     }
 
     /// The SponsorBlock actions are synced one category at a time.
@@ -275,25 +261,18 @@ public final class AppSettings {
         }
     }
 
-    private func saveSponsorActions() {
-        var raw: [String: String] = [:]
-        for (cat, act) in sponsorBlockActions {
-            raw[cat.rawValue] = act.rawValue
-        }
-        defaults.set(raw, forKey: Keys.sponsorBlockActions)
-    }
 }
 
-public extension SponsorCategory {
+extension SponsorCategory {
     var color: Color {
         switch self {
-        case .sponsor: return .green
-        case .selfpromo: return .yellow
-        case .interaction: return .pink
-        case .intro: return .cyan
-        case .outro: return .blue
-        case .preview: return .indigo
-        case .musicOfftopic: return .orange
+        case .sponsor: .green
+        case .selfpromo: .yellow
+        case .interaction: .pink
+        case .intro: .cyan
+        case .outro: .blue
+        case .preview: .indigo
+        case .musicOfftopic: .orange
         }
     }
 }

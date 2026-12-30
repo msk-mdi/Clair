@@ -2,49 +2,21 @@ import Foundation
 
 public actor ReturnDislikeClient {
     private let session: URLSession
-    private var cache: [String: DislikeInfo] = [:]
-    private var cacheOrder: [String] = []
-    private let maxCacheEntries = 50
+    private var cache = RecentCache<DislikeInfo>()
 
     public init(session: URLSession = .shared) {
         self.session = session
     }
 
     public func fetchVotes(videoId: String) async -> DislikeInfo? {
+        if let cached = cache[videoId] { return cached }
         guard !videoId.isEmpty,
-              let url = URL(string: "https://returnyoutubedislikeapi.com/votes?videoId=\(videoId)") else {
-            return nil
-        }
-        if let cached = cache[videoId] {
-            return cached
-        }
-
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 5
-        request.setValue("Clair-iOS/1.0", forHTTPHeaderField: "User-Agent")
-
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                return nil
-            }
-            let info = try Self.parseVotes(data: data)
-            storeCache(info, for: videoId)
-            return info
-        } catch {
-            return nil
-        }
-    }
-
-    private func storeCache(_ info: DislikeInfo, for key: String) {
-        if cache[key] == nil {
-            cacheOrder.append(key)
-            if cacheOrder.count > maxCacheEntries {
-                let oldest = cacheOrder.removeFirst()
-                cache.removeValue(forKey: oldest)
-            }
-        }
-        cache[key] = info
+              let url = URL(string: "https://returnyoutubedislikeapi.com/votes?videoId=\(videoId)"),
+              let (data, response) = try? await session.data(for: URLRequest(url: url, userAgent: "Clair-iOS/1.0", timeout: 5)),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let info = try? Self.parseVotes(data: data) else { return nil }
+        cache.store(info, for: videoId)
+        return info
     }
 
     public static func parseVotes(data: Data) throws -> DislikeInfo {

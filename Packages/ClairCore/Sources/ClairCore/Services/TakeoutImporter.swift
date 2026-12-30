@@ -13,24 +13,13 @@ public enum TakeoutImporter {
 
     /// Parses Google Takeout `subscriptions.csv` (RFC-4180 compliant for quoted commas/quotes).
     public static func parseCSV(text: String) -> [ImportedChannel] {
-        let lines = text.components(separatedBy: .newlines)
-        var channels: [ImportedChannel] = []
-        var seen = Set<String>()
-
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { continue }
-            let fields = parseCSVLine(trimmed)
-            guard fields.count >= 3 else { continue }
-
-            let channelId = fields[0].trimmingCharacters(in: .whitespacesAndNewlines)
-            let channelTitle = fields[2].trimmingCharacters(in: .whitespacesAndNewlines)
-
+        text.components(separatedBy: .newlines).compactMap { line -> ImportedChannel? in
+            let fields = parseCSVLine(line).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             // Also skips the header row, whose text depends on the account's language.
-            guard isChannelId(channelId), seen.insert(channelId).inserted else { continue }
-            channels.append(ImportedChannel(id: channelId, name: channelTitle.isEmpty ? channelId : channelTitle))
+            guard fields.count >= 3, isChannelId(fields[0]) else { return nil }
+            return ImportedChannel(id: fields[0], name: fields[2].isEmpty ? fields[0] : fields[2])
         }
-        return channels
+        .uniqued(by: \.id)
     }
 
     /// `UC` followed by 22 URL-safe base64 characters.
@@ -44,66 +33,45 @@ public enum TakeoutImporter {
         let parser = XMLParser(data: data)
         parser.delegate = delegate
         parser.parse()
-
-        var seen = Set<String>()
-        return delegate.channels.filter { seen.insert($0.id).inserted }
+        return delegate.channels.uniqued(by: \.id)
     }
 
     /// Generates an OPML 1.1 XML string compatible with YouTube RSS clients (NewPipe, FreeTube, Yattee).
     public static func exportOPML(channels: [ImportedChannel]) -> String {
-        var lines: [String] = [
-            #"<?xml version="1.0" encoding="UTF-8"?>"#,
-            #"<opml version="1.1">"#,
-            #"  <head><title>Clair Subscriptions</title></head>"#,
-            #"  <body>"#,
-            #"    <outline text="YouTube Subscriptions" title="YouTube Subscriptions">"#
-        ]
-        for channel in channels {
-            let escapedName = xmlEscape(channel.name)
-            let escapedId = xmlEscape(channel.id)
-            let rssURL = "https://www.youtube.com/feeds/videos.xml?channel_id=\(escapedId)"
-            lines.append(#"      <outline text="\#(escapedName)" title="\#(escapedName)" type="rss" xmlUrl="\#(rssURL)"/>"#)
+        let outlines = channels.map { channel in
+            let name = xmlEscape(channel.name)
+            let rssURL = "https://www.youtube.com/feeds/videos.xml?channel_id=\(xmlEscape(channel.id))"
+            return #"      <outline text="\#(name)" title="\#(name)" type="rss" xmlUrl="\#(rssURL)"/>"# + "\n"
         }
-        lines.append(#"    </outline>"#)
-        lines.append(#"  </body>"#)
-        lines.append(#"</opml>"#)
-        return lines.joined(separator: "\n")
+        return """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <opml version="1.1">
+          <head><title>Clair Subscriptions</title></head>
+          <body>
+            <outline text="YouTube Subscriptions" title="YouTube Subscriptions">
+        \(outlines.joined())    </outline>
+          </body>
+        </opml>
+        """
     }
 
     private static func parseCSVLine(_ line: String) -> [String] {
-        var result: [String] = []
-        var current = ""
+        var fields = [""]
         var inQuotes = false
-        let chars = Array(line)
-        var i = 0
-
-        while i < chars.count {
-            let c = chars[i]
-            if inQuotes {
-                if c == "\"" {
-                    if i + 1 < chars.count && chars[i + 1] == "\"" {
-                        current.append("\"")
-                        i += 1
-                    } else {
-                        inQuotes = false
-                    }
-                } else {
-                    current.append(c)
-                }
+        var previous: Character?
+        for character in line {
+            if character == "\"" {
+                // A quote right after a closing one is an escaped quote.
+                if !inQuotes, previous == "\"" { fields[fields.count - 1].append(character) }
+                inQuotes.toggle()
+            } else if character == ",", !inQuotes {
+                fields.append("")
             } else {
-                if c == "\"" {
-                    inQuotes = true
-                } else if c == "," {
-                    result.append(current)
-                    current = ""
-                } else {
-                    current.append(c)
-                }
+                fields[fields.count - 1].append(character)
             }
-            i += 1
+            previous = character
         }
-        result.append(current)
-        return result
+        return fields
     }
 
     private static func xmlEscape(_ text: String) -> String {

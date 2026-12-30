@@ -4,58 +4,55 @@ import ClairCore
 
 // MARK: - Custom Scrubber with Chapters & SponsorBlock Segments
 
-public struct VideoScrubberBar: View {
-    public let currentTime: Double
-    public let bufferedTime: Double
-    public let duration: Double
-    public let chapters: [VideoChapter]
-    public let sponsorSegments: [SponsorSegment]
-    public let onSeek: (Double) -> Void
+struct VideoScrubberBar: View {
+    let currentTime: Double
+    let bufferedTime: Double
+    let duration: Double
+    let chapters: [VideoChapter]
+    let sponsorSegments: [SponsorSegment]
+    let onSeek: (Double) -> Void
 
     @State private var isDragging = false
     @State private var dragFraction: Double = 0
 
-    public var body: some View {
+    var body: some View {
         GeometryReader { geo in
             let width = max(1, geo.size.width)
-            let progress = isDragging ? dragFraction : (duration > 0 ? min(1, max(0, currentTime / duration)) : 0)
-            let buffered = duration > 0 ? min(1, max(0, bufferedTime / duration)) : 0
+            let progress = isDragging ? dragFraction : fraction(currentTime)
+            let barHeight: CGFloat = isDragging ? 7 : 4
 
             ZStack(alignment: .leading) {
                 // Track background
                 Capsule()
                     .fill(Color.white.opacity(0.25))
-                    .frame(height: isDragging ? 7 : 4)
+                    .frame(height: barHeight)
 
                 // Buffered bar
                 Capsule()
                     .fill(Color.white.opacity(0.45))
-                    .frame(width: width * buffered, height: isDragging ? 7 : 4)
+                    .frame(width: width * fraction(bufferedTime), height: barHeight)
 
                 // Progress bar
                 Capsule()
                     .fill(Color.red)
-                    .frame(width: width * progress, height: isDragging ? 7 : 4)
+                    .frame(width: width * progress, height: barHeight)
 
                 // Color-coded SponsorBlock segments
                 if duration > 0 {
                     ForEach(sponsorSegments) { seg in
-                        let startFrac = min(1, max(0, seg.startTime / duration))
-                        let endFrac = min(1, max(startFrac, seg.endTime / duration))
-                        let segWidth = max(3, (endFrac - startFrac) * width)
+                        let start = fraction(seg.startTime)
                         Rectangle()
                             .fill(seg.category.color)
-                            .frame(width: segWidth, height: isDragging ? 7 : 4)
-                            .offset(x: startFrac * width)
+                            .frame(width: max(3, (fraction(seg.endTime) - start) * width), height: barHeight)
+                            .offset(x: start * width)
                     }
 
                     // Chapter tick marks
                     ForEach(chapters.dropFirst()) { chapter in
-                        let frac = min(1, max(0, chapter.startSeconds / duration))
                         Rectangle()
                             .fill(Color.black.opacity(0.85))
                             .frame(width: 2, height: isDragging ? 9 : 6)
-                            .offset(x: frac * width)
+                            .offset(x: fraction(chapter.startSeconds) * width)
                     }
                 }
 
@@ -75,15 +72,16 @@ public struct VideoScrubberBar: View {
                         dragFraction = min(1, max(0, value.location.x / width))
                     }
                     .onEnded { value in
-                        let finalFraction = min(1, max(0, value.location.x / width))
                         isDragging = false
-                        if duration > 0 {
-                            onSeek(finalFraction * duration)
-                        }
+                        if duration > 0 { onSeek(min(1, max(0, value.location.x / width)) * duration) }
                     }
             )
         }
         .frame(height: 28)
+    }
+
+    private func fraction(_ time: Double) -> Double {
+        duration > 0 ? min(1, max(0, time / duration)) : 0
     }
 }
 
@@ -94,28 +92,25 @@ func speedLabel(_ speed: Float) -> String {
 
 // MARK: - Player Overlay Controls
 
-public struct PlayerOverlayView: View {
+struct PlayerOverlayView: View {
     @Environment(PlayerEngine.self) private var engine
 
-    @Binding public var showControls: Bool
-    @Binding public var pipToggleToken: Int
-    @Binding public var showChaptersSheet: Bool
-    public let onDismiss: () -> Void
+    @Binding var showControls: Bool
+    @Binding var pipToggleToken: Int
+    @Binding var showChaptersSheet: Bool
+    let onDismiss: () -> Void
     /// Skips by the given number of seconds.
     var onSkip: (Double) -> Void = { _ in }
     /// True in the mini player, where the controls are transparent but still mounted.
     var isHidden = false
 
-    /// Bumped on each tap so the skip icons spin.
-    @State var backSkipTaps = 0
-    @State var forwardSkipTaps = 0
     /// False just after the controls appear, so the second tap of a double tap reaches the video
     /// instead of a button that showed up under the finger.
     @State private var buttonsAcceptTaps = false
 
     private let speeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
 
-    public var body: some View {
+    var body: some View {
         ZStack {
             if showControls {
                 // Taps fall through to the video view, which toggles the controls.
@@ -155,35 +150,16 @@ public struct PlayerOverlayView: View {
                         Menu {
                             // A downloaded file has a single quality.
                             if !engine.isPlayingOffline {
-                                Menu("Quality (\(engine.activeQuality.rawValue))") {
-                                    ForEach(VideoQualityPreference.allCases) { quality in
-                                        Button {
-                                            engine.selectQuality(quality)
-                                        } label: {
-                                            if engine.activeQuality == quality {
-                                                Label(quality.rawValue, systemImage: "checkmark")
-                                            } else {
-                                                Text(quality.rawValue)
-                                            }
-                                        }
-                                    }
-                                }
+                                choiceMenu(
+                                    "Quality (\(engine.activeQuality.rawValue))", VideoQualityPreference.allCases,
+                                    selected: engine.activeQuality, label: \.rawValue, select: engine.selectQuality
+                                )
                             }
 
-                            Menu("Speed (\(speedLabel(engine.playbackSpeed)))") {
-                                ForEach(speeds, id: \.self) { speed in
-                                    Button {
-                                        engine.setPlaybackSpeed(speed)
-                                    } label: {
-                                        let label = speedLabel(speed)
-                                        if engine.playbackSpeed == speed {
-                                            Label(label, systemImage: "checkmark")
-                                        } else {
-                                            Text(label)
-                                        }
-                                    }
-                                }
-                            }
+                            choiceMenu(
+                                "Speed (\(speedLabel(engine.playbackSpeed)))", speeds,
+                                selected: engine.playbackSpeed, label: speedLabel, select: engine.setPlaybackSpeed
+                            )
 
                             if !engine.subtitleTracks.isEmpty {
                                 Picker("Subtitles (\(engine.selectedSubtitle?.name ?? "Off"))", selection: Binding(
@@ -197,11 +173,7 @@ public struct PlayerOverlayView: View {
                             }
 
                             if let chapters = engine.currentVideo?.chapters, !chapters.isEmpty {
-                                Button {
-                                    showChaptersSheet = true
-                                } label: {
-                                    Label("Chapters (\(chapters.count))", systemImage: "list.bullet")
-                                }
+                                Button("Chapters (\(chapters.count))", systemImage: "list.bullet") { showChaptersSheet = true }
                             }
                         } label: {
                             Image(systemName: "gearshape.fill")
@@ -217,14 +189,8 @@ public struct PlayerOverlayView: View {
 
                     // Center transport controls
                     HStack(spacing: 42) {
-                        Button {
-                            backSkipTaps += 1
-                            onSkip(-10)
-                        } label: {
-                            SkipButtonLabel(isForward: false, taps: backSkipTaps)
-                        }
-                        .buttonStyle(NoDimButtonStyle())
-                        .allowsHitTesting(buttonsAcceptTaps)
+                        SkipButton(isForward: false) { onSkip(-10) }
+                            .allowsHitTesting(buttonsAcceptTaps)
 
                         if engine.isLoading {
                             ProgressView()
@@ -235,14 +201,8 @@ public struct PlayerOverlayView: View {
                             PlayPauseButton(playIcon: "play.circle.fill", pauseIcon: "pause.circle.fill", font: .system(size: 54))
                         }
 
-                        Button {
-                            forwardSkipTaps += 1
-                            onSkip(10)
-                        } label: {
-                            SkipButtonLabel(isForward: true, taps: forwardSkipTaps)
-                        }
-                        .buttonStyle(NoDimButtonStyle())
-                        .allowsHitTesting(buttonsAcceptTaps)
+                        SkipButton(isForward: true) { onSkip(10) }
+                            .allowsHitTesting(buttonsAcceptTaps)
                     }
 
                     Spacer()
@@ -261,35 +221,26 @@ public struct PlayerOverlayView: View {
                 HStack {
                     Spacer()
                     if let manual = engine.manualSkipSegment {
-                        Button {
-                            engine.performManualSponsorSkip()
-                        } label: {
+                        Button(action: engine.performManualSponsorSkip) {
                             Label("Skip \(manual.category.displayName)", systemImage: "forward.end.fill")
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(manual.category.color.opacity(0.9), in: Capsule())
+                                .pill(manual.category.color.opacity(0.9))
                                 .foregroundStyle(.black)
                         }
-                        .padding(.trailing, 12)
-                        .padding(.bottom, showControls ? 68 : 14)
                     } else if let toast = engine.activeSkipToast {
                         HStack(spacing: 10) {
                             Text("Skipped \(toast.category.displayName)")
                                 .font(.caption.weight(.medium))
-                            Button("Undo") {
-                                engine.undoSponsorSkip()
-                            }
+                            Button("Undo", action: engine.undoSponsorSkip)
                             .font(.caption.weight(.bold))
                             .foregroundStyle(.yellow)
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(.ultraThinMaterial, in: Capsule())
-                        .padding(.trailing, 12)
-                        .padding(.bottom, showControls ? 68 : 14)
                     }
                 }
+                .padding(.trailing, 12)
+                .padding(.bottom, showControls ? 68 : 14)
             }
         }
         .task(id: showControls) {
@@ -299,6 +250,34 @@ public struct PlayerOverlayView: View {
             guard !Task.isCancelled else { return }
             buttonsAcceptTaps = true
         }
+    }
+
+    /// A submenu with a checkmark on the current choice.
+    private func choiceMenu<Choice: Hashable>(
+        _ title: String, _ choices: [Choice], selected: Choice,
+        label: @escaping (Choice) -> String, select: @escaping (Choice) -> Void
+    ) -> some View {
+        Menu(title) {
+            ForEach(choices, id: \.self) { choice in
+                Button { select(choice) } label: {
+                    if choice == selected {
+                        Label(label(choice), systemImage: "checkmark")
+                    } else {
+                        Text(label(choice))
+                    }
+                }
+            }
+        }
+    }
+}
+
+extension View {
+    /// The capsule look of the small buttons on the player page.
+    func pill(_ background: Color = Color(.secondarySystemFill)) -> some View {
+        font(.caption.weight(.semibold))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(background, in: Capsule())
     }
 }
 
@@ -377,7 +356,7 @@ private struct PlayerTimelineBar: View {
 
 // MARK: - Full Video Detail Sheet
 
-public struct VideoDetailView: View {
+struct VideoDetailView: View {
     @Environment(PlayerEngine.self) private var engine
     @Environment(AppSettings.self) private var settings
     @Environment(AppNavigator.self) private var navigator
@@ -409,11 +388,9 @@ public struct VideoDetailView: View {
     @State private var seekFeedback: SeekFeedback?
     @State private var seekFeedbackDismiss: Task<Void, Never>?
 
-    public init() {}
-
     private var isFullscreen: Bool { engine.isFullscreen }
 
-    public var body: some View {
+    var body: some View {
         GeometryReader { geo in
         VStack(alignment: .leading, spacing: 0) {
             videoContainer(size: geo.size)
@@ -564,9 +541,7 @@ public struct VideoDetailView: View {
             playerLayer(cornerRadius: cornerRadius)
 
             if engine.activeQuality == .audioOnly, let thumb = engine.currentVideo?.thumbnailURL {
-                CachedAsyncImage(url: thumb, targetPixelSize: 800) {
-                    Color.black
-                }
+                CachedAsyncImage(url: thumb, targetPixelSize: 800) { Color.black }
                 .overlay(.black.opacity(0.45))
                 .overlay(
                     Label("Audio-Only Mode", systemImage: "headphones")
@@ -630,12 +605,8 @@ public struct VideoDetailView: View {
     }
 
     private func playerLayer(cornerRadius: CGFloat) -> some View {
-        let horizontalPan: (@MainActor (VideoPlayerLayerView.VerticalPanEvent) -> Void)?
-        if isFullscreen || engine.isPlayerExpanded {
-            horizontalPan = nil
-        } else {
-            horizontalPan = { handleMiniSwipe($0) }
-        }
+        var horizontalPan: (@MainActor (VideoPlayerLayerView.PanEvent) -> Void)?
+        if !isFullscreen, !engine.isPlayerExpanded { horizontalPan = { handleMiniSwipe($0) } }
         // Always keep the player view mounted: it owns the tap / double-tap / pinch / swipe
         // gestures and the PiP controller, even in audio-only mode.
         return VideoPlayerLayerView(
@@ -794,7 +765,7 @@ public struct VideoDetailView: View {
 
     /// Mini player: a left-to-right swipe slides the video off the right edge and closes it.
     /// A leftward drag resists and springs back.
-    private func handleMiniSwipe(_ event: VideoPlayerLayerView.VerticalPanEvent) {
+    private func handleMiniSwipe(_ event: VideoPlayerLayerView.PanEvent) {
         switch event {
         case .changed(let translation):
             miniSwipeX = translation >= 0 ? translation : -pow(-translation, 0.7)
@@ -822,7 +793,7 @@ public struct VideoDetailView: View {
 
     /// Full player: swipe down shrinks the video into the corner, swipe up enters fullscreen.
     /// Mini player: swipe up expands it, swipe down closes it. Fullscreen: swipe down exits.
-    private func handleVerticalPan(_ event: VideoPlayerLayerView.VerticalPanEvent) {
+    private func handleVerticalPan(_ event: VideoPlayerLayerView.PanEvent) {
         switch event {
         case .changed(let translation):
             if isFullscreen {
@@ -945,11 +916,7 @@ public struct VideoDetailView: View {
             HStack(spacing: 10) {
                 Button { openChannel(of: video) } label: {
                     HStack(spacing: 10) {
-                        CachedAsyncImage(url: video.channelAvatarURL, targetPixelSize: 120) {
-                            Circle().fill(.secondary.opacity(0.25))
-                        }
-                        .frame(width: 38, height: 38)
-                        .clipShape(Circle())
+                        AvatarImage(url: video.channelAvatarURL, size: 38)
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text(video.channelName)
@@ -970,7 +937,7 @@ public struct VideoDetailView: View {
                 .disabled(video.channelId.isEmpty)
                 .accessibilityHint("Opens the channel")
 
-                SubscribeButton(video: video)
+                SubscribeButton(channel: video.channel)
             }
             .padding(.top, 4)
 
@@ -1064,29 +1031,18 @@ public struct VideoDetailView: View {
 
     @ViewBuilder
     private func relatedVideosSection(_ related: [VideoSummary]) -> some View {
-        let filtered = settings.hideShorts ? related.filter { !$0.isShort } : related
         VStack(alignment: .leading, spacing: 10) {
             Text("Up Next")
                 .font(.subheadline.weight(.semibold))
             VideoGrid {
-                ForEach(filtered) { item in
-                    VideoRowCard(video: item)
-                        .onTapGesture {
-                            engine.play(video: item, expand: true)
-                        }
-                }
+                ForEach(settings.visible(related)) { VideoRowCard(video: $0) }
             }
         }
     }
 
     /// Shrinks the player into the corner and shows the channel in the current tab.
     private func openChannel(of video: VideoDetails) {
-        navigator.open(ChannelSummary(
-            id: video.channelId,
-            name: video.channelName,
-            avatarURL: video.channelAvatarURL,
-            subscriberCountText: video.subscriberCountText
-        ))
+        navigator.open(video.channel)
         settle(expanded: false)
     }
 }
@@ -1096,38 +1052,39 @@ public struct VideoDetailView: View {
 // Separate views, so that dragging the player doesn't search the library on every frame. Don't pass them
 // closures: they would never compare as equal, and SwiftUI would update these views each time.
 
-private struct SubscribeButton: View {
-    let video: VideoDetails
+struct SubscribeButton: View {
+    let channel: ChannelSummary
 
     @Environment(\.modelContext) private var modelContext
     @Query private var subscriptions: [SubscribedChannel]
 
     var body: some View {
-        let isSubscribed = subscriptions.contains { $0.channelId == video.channelId }
-        Button(isSubscribed ? "Subscribed" : "Subscribe") {
-            toggleSubscription(video)
+        let subscription = subscriptions.first { $0.channelId == channel.id }
+        Button(subscription == nil ? "Subscribe" : "Subscribed") {
+            if let subscription {
+                modelContext.delete(subscription)
+            } else {
+                modelContext.insert(SubscribedChannel(
+                    channelId: channel.id,
+                    name: channel.name,
+                    handle: channel.handle,
+                    avatarURLString: channel.avatarURL?.absoluteString
+                ))
+            }
+            try? modelContext.save()
         }
         .font(.subheadline.weight(.semibold))
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
-        .background(isSubscribed ? Color(.secondarySystemFill) : Color.primary, in: Capsule())
-        .foregroundStyle(isSubscribed ? Color.primary : Color(.systemBackground))
-        .disabled(video.channelId.isEmpty)
+        .background(subscription == nil ? Color.primary : Color(.secondarySystemFill), in: Capsule())
+        .foregroundStyle(subscription == nil ? Color(.systemBackground) : Color.primary)
+        .disabled(channel.id.isEmpty)
     }
+}
 
-    private func toggleSubscription(_ video: VideoDetails) {
-        guard !video.channelId.isEmpty else { return }
-        if let existing = subscriptions.first(where: { $0.channelId == video.channelId }) {
-            modelContext.delete(existing)
-        } else {
-            let sub = SubscribedChannel(
-                channelId: video.channelId,
-                name: video.channelName,
-                avatarURLString: video.channelAvatarURL?.absoluteString
-            )
-            modelContext.insert(sub)
-        }
-        try? modelContext.save()
+private extension VideoDetails {
+    var channel: ChannelSummary {
+        ChannelSummary(id: channelId, name: channelName, avatarURL: channelAvatarURL, subscriberCountText: subscriberCountText)
     }
 }
 
@@ -1146,51 +1103,32 @@ private struct VideoActionBar: View {
     var body: some View {
         let download = downloadedItems.first { $0.videoId == video.id }
         let activeProgress = downloads.activeDownloads[video.id]
-        let isInWatchLater = playlists.first(where: { $0.isSystemWatchLater })?.items.contains(where: { $0.videoId == video.id }) ?? false
+        let isInWatchLater = playlists.first(where: \.isSystemWatchLater)?.contains(videoId: video.id) ?? false
 
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
-                Button {
-                    toggleWatchLater(video.summary)
-                } label: {
+                Button(action: toggleWatchLater) {
                     Label(isInWatchLater ? "Saved" : "Watch Later", systemImage: isInWatchLater ? "checkmark" : "clock")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(isInWatchLater ? Color.accentColor.opacity(0.2) : Color(.secondarySystemFill), in: Capsule())
+                        .pill(isInWatchLater ? Color.accentColor.opacity(0.2) : Color(.secondarySystemFill))
                         .foregroundStyle(isInWatchLater ? Color.accentColor : .primary)
                 }
 
-                Button {
-                    showPlaylistPicker = true
-                } label: {
-                    Label("Save", systemImage: "text.badge.plus")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color(.secondarySystemFill), in: Capsule())
+                Button { showPlaylistPicker = true } label: {
+                    Label("Save", systemImage: "text.badge.plus").pill()
                 }
 
                 // Download menu (Video or Audio Only)
                 if !video.isLive {
                     if let progress = activeProgress {
-                        Button {
-                            downloads.cancelDownload(videoId: video.id)
-                        } label: {
+                        Button { downloads.cancelDownload(videoId: video.id) } label: {
                             Label("\(Int(progress.progress * 100))% • Cancel", systemImage: "xmark.circle")
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(Color.accentColor.opacity(0.2), in: Capsule())
+                                .pill(Color.accentColor.opacity(0.2))
                         }
                     } else if let download {
                         Button { confirmDeleteDownload = true } label: {
                             Label("Downloaded", systemImage: "checkmark.circle.fill")
-                                .font(.caption.weight(.semibold))
                                 .foregroundStyle(.green)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(Color.green.opacity(0.15), in: Capsule())
+                                .pill(Color.green.opacity(0.15))
                         }
                         .accessibilityHint("Deletes the download")
                         .confirmationDialog("Delete this download?", isPresented: $confirmDeleteDownload, titleVisibility: .visible) {
@@ -1201,71 +1139,40 @@ private struct VideoActionBar: View {
                     } else if let failure = downloads.failedDownloads[video.id] {
                         Menu {
                             Text(failure.message)
-                            Button {
-                                if let streams = engine.currentStreams {
-                                    downloads.startDownload(video: video, streams: streams, kind: .video, options: settings.downloadOptions, modelContext: modelContext)
-                                }
-                            } label: {
-                                Label("Retry Video Download", systemImage: "film")
-                            }
-                            .disabled(engine.currentStreams == nil)
-                            Button {
-                                if let streams = engine.currentStreams {
-                                    downloads.startDownload(video: video, streams: streams, kind: .audio, options: settings.downloadOptions, modelContext: modelContext)
-                                }
-                            } label: {
-                                Label("Retry Audio Download (M4A)", systemImage: "headphones")
-                            }
-                            .disabled(engine.currentStreams == nil)
-                            Button("Dismiss Error", role: .destructive) {
-                                downloads.dismissFailure(videoId: video.id)
-                            }
+                            downloadButton("Retry Video Download", .video)
+                            downloadButton("Retry Audio Download (M4A)", .audio)
+                            Button("Dismiss Error", role: .destructive) { downloads.dismissFailure(videoId: video.id) }
                         } label: {
                             Label("Download Failed", systemImage: "exclamationmark.triangle.fill")
-                                .font(.caption.weight(.semibold))
                                 .foregroundStyle(.red)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(Color.red.opacity(0.15), in: Capsule())
+                                .pill(Color.red.opacity(0.15))
                         }
                     } else {
                         Menu {
-                            Button {
-                                if let streams = engine.currentStreams {
-                                    downloads.startDownload(video: video, streams: streams, kind: .video, options: settings.downloadOptions, modelContext: modelContext)
-                                }
-                            } label: {
-                                Label("Download Video (\(settings.downloadQuality.downloadLabel))", systemImage: "film")
-                            }
-                            Button {
-                                if let streams = engine.currentStreams {
-                                    downloads.startDownload(video: video, streams: streams, kind: .audio, options: settings.downloadOptions, modelContext: modelContext)
-                                }
-                            } label: {
-                                Label("Download Audio Only (M4A)", systemImage: "headphones")
-                            }
+                            downloadButton("Download Video (\(settings.downloadQuality.downloadLabel))", .video)
+                            downloadButton("Download Audio Only (M4A)", .audio)
                         } label: {
-                            Label("Download", systemImage: "arrow.down.circle")
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(Color(.secondarySystemFill), in: Capsule())
+                            Label("Download", systemImage: "arrow.down.circle").pill()
                         }
                         .disabled(engine.currentStreams == nil)
                     }
                 }
 
                 ShareLink(item: video.summary.watchURL) {
-                    Label("Share", systemImage: "square.and.arrow.up")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color(.secondarySystemFill), in: Capsule())
+                    Label("Share", systemImage: "square.and.arrow.up").pill()
                 }
             }
             .foregroundStyle(.primary)
         }
         .onChange(of: video.id) { confirmDeleteDownload = false }
+    }
+
+    private func downloadButton(_ title: String, _ kind: DownloadedMediaKind) -> some View {
+        Button(title, systemImage: kind == .video ? "film" : "headphones") {
+            guard let streams = engine.currentStreams else { return }
+            downloads.startDownload(video: video, streams: streams, kind: kind, options: settings.downloadOptions, modelContext: modelContext)
+        }
+        .disabled(engine.currentStreams == nil)
     }
 
     private func delete(_ download: DownloadedItem) {
@@ -1277,62 +1184,32 @@ private struct VideoActionBar: View {
         if isPlayingIt { engine.load(videoId: videoId, autoPlay: wasPlaying) }
     }
 
-    private func toggleWatchLater(_ video: VideoSummary) {
-        let watchLater: LocalPlaylist
-        if let existing = playlists.first(where: { $0.isSystemWatchLater }) {
-            watchLater = existing
-        } else {
-            watchLater = LocalPlaylist(name: "Watch Later", isSystemWatchLater: true)
-            modelContext.insert(watchLater)
-        }
-        let existingItems = watchLater.items.filter { $0.videoId == video.id }
-        if !existingItems.isEmpty {
-            watchLater.items.removeAll { $0.videoId == video.id }
-            existingItems.forEach(modelContext.delete)
-        } else {
-            let item = PlaylistItem(
-                videoId: video.id,
-                title: video.title,
-                channelId: video.channelId,
-                channelName: video.channelName,
-                thumbnailURLString: video.bestThumbnailURL?.absoluteString,
-                durationSeconds: video.durationSeconds ?? 0,
-                sortOrder: watchLater.nextSortOrder,
-                playlist: watchLater
-            )
-            watchLater.items.append(item)
-        }
-        try? modelContext.save()
+    private func toggleWatchLater() {
+        let watchLater = playlists.first(where: \.isSystemWatchLater) ?? LocalPlaylist(name: "Watch Later", isSystemWatchLater: true)
+        if watchLater.modelContext == nil { modelContext.insert(watchLater) }
+        watchLater.toggle(video.summary, in: modelContext)
     }
-}
-
-private extension LocalPlaylist {
-    /// Not `items.count`: after deletions that can be lower than an existing item's order.
-    var nextSortOrder: Int { (items.map(\.sortOrder).max() ?? -1) + 1 }
 }
 
 // MARK: - Playlist Picker Sheet
 
-public struct PlaylistPickerSheet: View {
-    public let video: VideoSummary
+struct PlaylistPickerSheet: View {
+    let video: VideoSummary
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \LocalPlaylist.createdAt) private var playlists: [LocalPlaylist]
     @State private var newPlaylistName = ""
 
-    public var body: some View {
+    var body: some View {
         NavigationStack {
             List {
                 Section("Add to Playlist") {
                     ForEach(playlists) { playlist in
-                        let contains = playlist.items.contains { $0.videoId == video.id }
-                        Button {
-                            toggle(playlist: playlist, contains: contains)
-                        } label: {
+                        Button { playlist.toggle(video, in: modelContext) } label: {
                             HStack {
                                 Label(playlist.name, systemImage: playlist.isSystemWatchLater ? "clock" : "music.note.list")
                                 Spacer()
-                                if contains {
+                                if playlist.contains(videoId: video.id) {
                                     Image(systemName: "checkmark.circle.fill")
                                         .foregroundStyle(Color.accentColor)
                                 }
@@ -1350,7 +1227,7 @@ public struct PlaylistPickerSheet: View {
                             guard !trimmed.isEmpty else { return }
                             let pl = LocalPlaylist(name: trimmed)
                             modelContext.insert(pl)
-                            toggle(playlist: pl, contains: false)
+                            pl.toggle(video, in: modelContext)
                             newPlaylistName = ""
                         }
                         .disabled(newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -1366,27 +1243,6 @@ public struct PlaylistPickerSheet: View {
             }
         }
         .presentationDetents([.medium])
-    }
-
-    private func toggle(playlist: LocalPlaylist, contains: Bool) {
-        if contains {
-            let removed = playlist.items.filter { $0.videoId == video.id }
-            playlist.items.removeAll { $0.videoId == video.id }
-            removed.forEach(modelContext.delete)
-        } else {
-            let item = PlaylistItem(
-                videoId: video.id,
-                title: video.title,
-                channelId: video.channelId,
-                channelName: video.channelName,
-                thumbnailURLString: video.bestThumbnailURL?.absoluteString,
-                durationSeconds: video.durationSeconds ?? 0,
-                sortOrder: playlist.nextSortOrder,
-                playlist: playlist
-            )
-            playlist.items.append(item)
-        }
-        try? modelContext.save()
     }
 }
 
@@ -1428,7 +1284,7 @@ private struct PressScaleButtonStyle: ButtonStyle {
 // MARK: - Skip buttons
 
 /// A button that draws its label as is: no dimming while pressed (the label animates itself).
-struct NoDimButtonStyle: ButtonStyle {
+private struct NoDimButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.contentShape(Rectangle())
     }
@@ -1436,10 +1292,12 @@ struct NoDimButtonStyle: ButtonStyle {
 
 /// The ±10 s button. On each tap the arrow kicks a quarter turn in its direction and snaps back,
 /// with a small press, while a "+10" / "-10" slides out to the side and fades.
-struct SkipButtonLabel: View {
+private struct SkipButton: View {
     let isForward: Bool
+    let action: () -> Void
+
     /// Bumped on each tap: replays the animation.
-    let taps: Int
+    @State private var taps = 0
 
     @State private var floatOffset: CGFloat = 28
     @State private var floatOpacity: Double = 0
@@ -1450,6 +1308,15 @@ struct SkipButtonLabel: View {
     }
 
     var body: some View {
+        Button {
+            taps += 1
+            action()
+        } label: { label }
+            .buttonStyle(NoDimButtonStyle())
+    }
+
+    @ViewBuilder
+    private var label: some View {
         let direction: CGFloat = isForward ? 1 : -1
         Image(systemName: isForward ? "goforward.10" : "gobackward.10")
             .font(.system(size: 28, weight: .semibold))
@@ -1609,43 +1476,46 @@ private struct WatchProgressBar: View {
     }
 
     var body: some View {
-        if let progress = entries.first?.progress, progress > 0.02 {
-            ZStack(alignment: .leading) {
-                Rectangle().fill(.black.opacity(0.4))
-                Rectangle()
-                    .fill(.red)
-                    .scaleEffect(x: min(1, max(0, progress)), y: 1, anchor: .leading)
-            }
-            .frame(height: 3)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+        if let progress = entries.first?.progress {
+            ProgressStrip(progress: progress).clipShape(RoundedRectangle(cornerRadius: 12))
         }
     }
 }
 
-public struct VideoRowCard: View {
-    public let video: VideoSummary
-    private let showsWatchProgress: Bool
-    private let avatarURL: URL?
+/// How much of a video was watched, over the bottom of its thumbnail.
+struct ProgressStrip: View {
+    let progress: Double
+
+    var body: some View {
+        if progress > 0.02 {
+            ZStack(alignment: .leading) {
+                Rectangle().fill(.black.opacity(0.4))
+                Rectangle().fill(.red).scaleEffect(x: progress, anchor: .leading)
+            }
+            .frame(height: 3)
+        }
+    }
+}
+
+/// Plays the video when tapped.
+struct VideoRowCard: View {
+    let video: VideoSummary
+    var showsWatchProgress = false
+    /// For videos that come without their channel's image, such as those from RSS.
+    var fallbackAvatarURL: URL?
+
+    private var avatarURL: URL? { video.channelAvatarURL ?? fallbackAvatarURL }
 
     @Environment(AppNavigator.self) private var navigator
     @Environment(PlayerEngine.self) private var engine
 
-    /// `fallbackAvatarURL` is for videos that come without their channel's image, such as those from RSS.
-    public init(video: VideoSummary, showsWatchProgress: Bool = false, fallbackAvatarURL: URL? = nil) {
-        self.video = video
-        self.showsWatchProgress = showsWatchProgress
-        self.avatarURL = video.channelAvatarURL ?? fallbackAvatarURL
-    }
-
-    public var body: some View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .bottomTrailing) {
                 Color.secondary.opacity(0.2)
                     .aspectRatio(16 / 9, contentMode: .fit)
                     .overlay {
-                        CachedAsyncImage(url: video.bestThumbnailURL, targetPixelSize: 720) {
-                            Color.clear
-                        }
+                        CachedAsyncImage(url: video.bestThumbnailURL, targetPixelSize: 720) { Color.clear }
                     }
                     .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -1667,8 +1537,6 @@ public struct VideoRowCard: View {
                 if avatarURL != nil || !video.channelId.isEmpty {
                     Button(action: openChannel) {
                         channelImage
-                            .frame(width: 34, height: 34)
-                            .clipShape(Circle())
                             // Easier to hit than the image alone.
                             .contentShape(Circle().inset(by: -5))
                     }
@@ -1699,18 +1567,18 @@ public struct VideoRowCard: View {
                 }
             }
         }
+        .onTapGesture { engine.play(video: video) }
     }
 
     @ViewBuilder
     private var channelImage: some View {
         if let avatarURL {
-            CachedAsyncImage(url: avatarURL, targetPixelSize: 108) {
-                Circle().fill(.secondary.opacity(0.2))
-            }
+            AvatarImage(url: avatarURL, size: 34)
         } else {
             Image(systemName: "person.crop.circle.fill")
                 .resizable()
                 .foregroundStyle(.secondary)
+                .frame(width: 34, height: 34)
         }
     }
 

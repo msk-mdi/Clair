@@ -1,14 +1,12 @@
 import Foundation
 
 public enum InnerTubeError: Error, LocalizedError, Sendable {
-    case invalidURL
     case httpError(Int)
     case unplayable(status: String, reason: String?)
     case decodingFailed(String)
 
     public var errorDescription: String? {
         switch self {
-        case .invalidURL: return "Invalid YouTube endpoint URL."
         case .httpError(let code): return "YouTube API returned HTTP \(code)."
         case .unplayable(_, let reason?) where reason.localizedCaseInsensitiveContains("not a bot"):
             // YouTube says "Sign in to confirm you're not a bot", but Clair has no sign-in.
@@ -17,6 +15,15 @@ public enum InnerTubeError: Error, LocalizedError, Sendable {
             return reason ?? "Video is unplayable (\(status))."
         case .decodingFailed(let detail): return "Failed to parse YouTube response: \(detail)"
         }
+    }
+}
+
+typealias JSON = [String: Any]
+
+extension JSON {
+    /// The value at the end of a chain of nested objects; nil if it is missing or of another type.
+    func get<T>(_ path: String..., as type: T.Type = T.self) -> T? {
+        path.reduce(self as Any?) { ($0 as? JSON)?[$1] } as? T
     }
 }
 
@@ -51,20 +58,16 @@ public enum InnerTubeParsers {
         pattern: #"(?m)^\s*(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s*[-–—:|]?\s+(.+?)\s*$"#
     )
 
-    internal static func parseJSONRoot(from data: Data) throws -> [String: Any] {
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+    static func parseJSONRoot(from data: Data) throws -> JSON {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? JSON else {
             throw InnerTubeError.decodingFailed("Expected root JSON object")
         }
         return root
     }
 
-    internal static func extractVisitorData(from root: [String: Any]) -> String? {
-        guard let ctx = root["responseContext"] as? [String: Any],
-              let vd = ctx["visitorData"] as? String,
-              !vd.isEmpty else {
-            return nil
-        }
-        return vd
+    static func extractVisitorData(from root: JSON) -> String? {
+        guard let visitorData: String = root.get("responseContext", "visitorData"), !visitorData.isEmpty else { return nil }
+        return visitorData
     }
 
     /// The URI lines (variants or segments) of an HLS playlist, in order.
@@ -82,111 +85,61 @@ public enum InnerTubeParsers {
         try parsePlayer(root: try parseJSONRoot(from: data))
     }
 
-    internal static func parsePlayer(root: [String: Any]) throws -> (VideoDetails, PlaybackStreams) {
-
-        if let playability = root["playabilityStatus"] as? [String: Any] {
-            let status = playability["status"] as? String ?? "UNKNOWN"
+    static func parsePlayer(root: JSON) throws -> (VideoDetails, PlaybackStreams) {
+        if let playability: JSON = root.get("playabilityStatus") {
+            let status = playability.get("status") ?? "UNKNOWN"
             if status != "OK" {
-                let reason = playability["reason"] as? String
-                    ?? (playability["errorScreen"] as? [String: Any])
-                        .flatMap { extractText($0) }
-                throw InnerTubeError.unplayable(status: status, reason: reason)
+                throw InnerTubeError.unplayable(status: status, reason: playability.get("reason") ?? extractText(playability["errorScreen"]))
             }
         }
 
-        guard let detailsDict = root["videoDetails"] as? [String: Any] else {
+        guard let video: JSON = root.get("videoDetails") else {
             throw InnerTubeError.decodingFailed("Missing videoDetails")
         }
 
-        let videoId = detailsDict["videoId"] as? String ?? ""
-        let title = detailsDict["title"] as? String ?? "Untitled Video"
-        let channelId = detailsDict["channelId"] as? String ?? ""
-        let author = detailsDict["author"] as? String ?? "Unknown Channel"
-        let lengthSeconds = Int(detailsDict["lengthSeconds"] as? String ?? "0") ?? 0
-        let viewCount = Int(detailsDict["viewCount"] as? String ?? "")
-        let description = detailsDict["shortDescription"] as? String ?? ""
-        // Not `isLiveContent`: it stays true once a livestream has ended.
-        let isLive = detailsDict["isLive"] as? Bool ?? false
-        let thumbnailURL = extractBestThumbnailURL(from: detailsDict["thumbnail"] as? [String: Any])
-
-        // Deliberately ignore root["adPlacements"], root["playerAds"], root["adSlots"]
-        let streams = parseStreamingData(root["streamingData"] as? [String: Any])
-        let descriptionChapters = extractChaptersFromDescription(description)
-
+        let viewCount = Int(video.get("viewCount") ?? "")
+        let description = video.get("shortDescription") ?? ""
         let details = VideoDetails(
-            id: videoId,
-            title: title,
-            channelId: channelId,
-            channelName: author,
-            thumbnailURL: thumbnailURL,
-            durationSeconds: lengthSeconds,
+            id: video.get("videoId") ?? "",
+            title: video.get("title") ?? "Untitled Video",
+            channelId: video.get("channelId") ?? "",
+            channelName: video.get("author") ?? unknownChannelName,
+            thumbnailURL: extractImageURL(video["thumbnail"]),
+            durationSeconds: Int(video.get("lengthSeconds") ?? "0") ?? 0,
             viewCount: viewCount,
             viewCountText: viewCount.map { NumberFormatterHelper.compact($0) + " views" },
             description: description,
-            isLive: isLive,
-            chapters: descriptionChapters
+            // Not `isLiveContent`: it stays true once a livestream has ended.
+            isLive: video.get("isLive") ?? false,
+            chapters: extractChaptersFromDescription(description)
         )
-
-        return (details, streams)
+        // Deliberately ignore root["adPlacements"], root["playerAds"], root["adSlots"]
+        return (details, parseStreamingData(root.get("streamingData") ?? [:]))
     }
 
-    private static func parseStreamingData(_ dict: [String: Any]?) -> PlaybackStreams {
-        guard let dict else { return PlaybackStreams() }
-
-        let hlsURL = (dict["hlsManifestUrl"] as? String).flatMap(URL.init(string:))
-        var progressive: [MediaStream] = []
-        var adaptiveVideo: [MediaStream] = []
-        var adaptiveAudio: [MediaStream] = []
-
-        if let formats = dict["formats"] as? [[String: Any]] {
-            for item in formats {
-                if let stream = parseStream(item) {
-                    progressive.append(stream)
-                }
-            }
-        }
-
-        if let adaptive = dict["adaptiveFormats"] as? [[String: Any]] {
-            for item in adaptive {
-                if let stream = parseStream(item) {
-                    if stream.isAudioOnly {
-                        adaptiveAudio.append(stream)
-                    } else {
-                        adaptiveVideo.append(stream)
-                    }
-                }
-            }
-        }
-
+    private static func parseStreamingData(_ dict: JSON) -> PlaybackStreams {
+        let progressive: [JSON] = dict.get("formats") ?? []
+        let adaptive = (dict.get("adaptiveFormats") ?? [JSON]()).compactMap(parseStream)
         return PlaybackStreams(
-            hlsManifestURL: hlsURL,
-            progressiveFormats: progressive,
-            adaptiveVideoFormats: adaptiveVideo,
-            adaptiveAudioFormats: adaptiveAudio
+            hlsManifestURL: dict.get("hlsManifestUrl").flatMap(URL.init(string:)),
+            progressiveFormats: progressive.compactMap(parseStream),
+            adaptiveVideoFormats: adaptive.filter { !$0.isAudioOnly },
+            adaptiveAudioFormats: adaptive.filter(\.isAudioOnly)
         )
     }
 
-    private static func parseStream(_ item: [String: Any]) -> MediaStream? {
-        guard let urlStr = item["url"] as? String, let url = URL(string: urlStr) else {
-            return nil
-        }
-        let itag = item["itag"] as? Int ?? 0
-        let mimeType = item["mimeType"] as? String ?? ""
-        let qualityLabel = item["qualityLabel"] as? String
-        let height = item["height"] as? Int
-        let bitrate = item["bitrate"] as? Int
-        let isAudio = mimeType.lowercased().hasPrefix("audio/")
-        let isDefaultAudio = (item["audioTrack"] as? [String: Any])?["audioIsDefault"] as? Bool
-
+    private static func parseStream(_ item: JSON) -> MediaStream? {
+        guard let url = item.get("url").flatMap(URL.init(string:)) else { return nil }
+        let mimeType = item.get("mimeType") ?? ""
         return MediaStream(
-            itag: itag,
+            itag: item.get("itag") ?? 0,
             url: url,
             mimeType: mimeType,
-            qualityLabel: qualityLabel,
-            height: height,
-            bitrate: bitrate,
-            isAudioOnly: isAudio,
-            isDefaultAudio: isDefaultAudio
+            qualityLabel: item.get("qualityLabel"),
+            height: item.get("height"),
+            bitrate: item.get("bitrate"),
+            isAudioOnly: mimeType.lowercased().hasPrefix("audio/"),
+            isDefaultAudio: item.get("audioTrack", "audioIsDefault")
         )
     }
 
@@ -196,78 +149,42 @@ public enum InnerTubeParsers {
         try parseNext(root: try parseJSONRoot(from: data))
     }
 
-    internal static func parseNext(root: [String: Any]) throws -> NextMetadata {
-
-        var channelId: String?
-        var channelAvatarURL: URL?
-        var subscriberCountText: String?
-        var viewCountText: String?
-        var publishedText: String?
-        var chapters: [VideoChapter] = []
-        var relatedVideos: [VideoSummary] = []
-        var commentsContinuation: String?
-        var commentCountText: String?
-
-        // Traverse primary & secondary results
-        let twoColumn = ((root["contents"] as? [String: Any])?["twoColumnWatchNextResults"] as? [String: Any])
-
-        if let primaryContents = ((twoColumn?["results"] as? [String: Any])?["results"] as? [String: Any])?["contents"] as? [[String: Any]] {
-            for block in primaryContents {
-                if let primaryInfo = block["videoPrimaryInfoRenderer"] as? [String: Any] {
-                    if let vc = (primaryInfo["viewCount"] as? [String: Any])?["videoViewCountRenderer"] as? [String: Any] {
-                        viewCountText = extractText(vc["shortViewCount"]) ?? extractText(vc["viewCount"])
-                    }
-                    publishedText = extractText(primaryInfo["dateText"]) ?? extractText(primaryInfo["relativeDateText"])
+    static func parseNext(root: JSON) throws -> NextMetadata {
+        var next = NextMetadata()
+        let primary: [JSON] = root.get("contents", "twoColumnWatchNextResults", "results", "results", "contents") ?? []
+        for block in primary {
+            if let info: JSON = block.get("videoPrimaryInfoRenderer") {
+                if let views: JSON = info.get("viewCount", "videoViewCountRenderer") {
+                    next.viewCountText = extractText(views["shortViewCount"]) ?? extractText(views["viewCount"])
                 }
-                if let section = block["itemSectionRenderer"] as? [String: Any],
-                   section["sectionIdentifier"] as? String == "comment-item-section",
-                   let contents = section["contents"] as? [[String: Any]] {
-                    commentsContinuation = contents.lazy.compactMap { extractContinuationToken(from: $0) }.first
-                }
-                if let secondaryInfo = block["videoSecondaryInfoRenderer"] as? [String: Any],
-                   let owner = (secondaryInfo["owner"] as? [String: Any])?["videoOwnerRenderer"] as? [String: Any] {
-                    channelAvatarURL = extractBestThumbnailURL(from: owner["thumbnail"] as? [String: Any])
-                    subscriberCountText = extractText(owner["subscriberCountText"])
-                    channelId = (((owner["navigationEndpoint"] as? [String: Any])?["browseEndpoint"] as? [String: Any])?["browseId"] as? String)
-                }
+                next.publishedText = extractText(info["dateText"]) ?? extractText(info["relativeDateText"])
+            }
+            if let section: JSON = block.get("itemSectionRenderer"),
+               section.get("sectionIdentifier") == "comment-item-section",
+               let contents: [JSON] = section.get("contents") {
+                next.commentsContinuation = firstContinuationToken(in: contents)
+            }
+            if let owner: JSON = block.get("videoSecondaryInfoRenderer", "owner", "videoOwnerRenderer") {
+                next.channelAvatarURL = extractImageURL(owner["thumbnail"])
+                next.subscriberCountText = extractText(owner["subscriberCountText"])
+                next.channelId = owner.get("navigationEndpoint", "browseEndpoint", "browseId")
             }
         }
 
-        if let secondaryResults = ((twoColumn?["secondaryResults"] as? [String: Any])?["secondaryResults"] as? [String: Any])?["results"] as? [[String: Any]] {
-            for item in secondaryResults {
-                if containsAdRenderer(item) { continue }
-                if let compact = item["compactVideoRenderer"] as? [String: Any],
-                   let video = parseVideoRenderer(compact) {
-                    relatedVideos.append(video)
-                } else if let lockup = item["lockupViewModel"] as? [String: Any],
-                          let video = parseLockupViewModel(lockup) {
-                    relatedVideos.append(video)
-                }
-            }
+        let secondary: [JSON] = root.get("contents", "twoColumnWatchNextResults", "secondaryResults", "secondaryResults", "results") ?? []
+        next.relatedVideos = secondary.filter { !containsAdRenderer($0) }.compactMap { item in
+            item.get("compactVideoRenderer").flatMap(parseVideoRenderer) ?? item.get("lockupViewModel").flatMap(parseLockupViewModel)
         }
 
         // Chapters from engagementPanels -> macroMarkersListRenderer
-        if let panels = root["engagementPanels"] as? [[String: Any]] {
-            chapters = extractMacroMarkersChapters(from: panels)
-            for panel in panels {
-                guard let renderer = panel["engagementPanelSectionListRenderer"] as? [String: Any],
-                      renderer["panelIdentifier"] as? String == "engagement-panel-comments-section",
-                      let header = (renderer["header"] as? [String: Any])?["engagementPanelTitleHeaderRenderer"] as? [String: Any] else { continue }
-                commentCountText = extractText(header["contextualInfo"])
+        let panels: [JSON] = root.get("engagementPanels") ?? []
+        next.chapters = extractMacroMarkersChapters(from: panels)
+        for panel in panels where panel.get("engagementPanelSectionListRenderer", "panelIdentifier") == "engagement-panel-comments-section" {
+            if let header: JSON = panel.get("engagementPanelSectionListRenderer", "header", "engagementPanelTitleHeaderRenderer") {
+                next.commentCountText = extractText(header["contextualInfo"])
             }
         }
-
-        return NextMetadata(
-            channelId: channelId,
-            channelAvatarURL: channelAvatarURL,
-            subscriberCountText: subscriberCountText,
-            viewCountText: viewCountText,
-            publishedText: publishedText,
-            chapters: chapters,
-            relatedVideos: relatedVideos,
-            commentsContinuation: commentsContinuation,
-            commentCountText: commentCountText
-        )
+        return next
     }
 
     // MARK: - Comments (/next continuation)
@@ -279,131 +196,99 @@ public enum InnerTubeParsers {
     /// Parses a comments page or a replies page. Modern responses carry each comment's content in
     /// `frameworkUpdates` entity mutations, referenced by key from `commentViewModel`; older ones inline a
     /// `commentRenderer`. Both are handled.
-    internal static func parseComments(root: [String: Any]) throws -> CommentsPage {
-        var entities: [String: [String: Any]] = [:]
-        var toolbarStates: [String: [String: Any]] = [:]
-        let mutations = ((root["frameworkUpdates"] as? [String: Any])?["entityBatchUpdate"] as? [String: Any])?["mutations"] as? [[String: Any]] ?? []
-        for mutation in mutations {
-            guard let key = mutation["entityKey"] as? String,
-                  let payload = mutation["payload"] as? [String: Any] else { continue }
-            if let comment = payload["commentEntityPayload"] as? [String: Any] {
+    static func parseComments(root: JSON) throws -> CommentsPage {
+        var entities: [String: JSON] = [:]
+        var toolbarStates: [String: JSON] = [:]
+        for mutation in root.get("frameworkUpdates", "entityBatchUpdate", "mutations") ?? [JSON]() {
+            guard let key: String = mutation.get("entityKey") else { continue }
+            if let comment: JSON = mutation.get("payload", "commentEntityPayload") {
                 entities[key] = comment
-                if let innerKey = comment["key"] as? String { entities[innerKey] = comment }
-            } else if let toolbar = payload["engagementToolbarStateEntityPayload"] as? [String: Any] {
+                if let innerKey: String = comment.get("key") { entities[innerKey] = comment }
+            } else if let toolbar: JSON = mutation.get("payload", "engagementToolbarStateEntityPayload") {
                 toolbarStates[key] = toolbar
-                if let innerKey = toolbar["key"] as? String { toolbarStates[innerKey] = toolbar }
+                if let innerKey: String = toolbar.get("key") { toolbarStates[innerKey] = toolbar }
             }
         }
 
-        var items: [[String: Any]] = []
-        let endpoints = (root["onResponseReceivedEndpoints"] as? [[String: Any]] ?? [])
-            + (root["onResponseReceivedActions"] as? [[String: Any]] ?? [])
-        for endpoint in endpoints {
-            for key in ["reloadContinuationItemsCommand", "appendContinuationItemsAction"] {
-                if let list = (endpoint[key] as? [String: Any])?["continuationItems"] as? [[String: Any]] {
-                    items.append(contentsOf: list)
-                }
-            }
+        let endpoints = (root.get("onResponseReceivedEndpoints") ?? [JSON]()) + (root.get("onResponseReceivedActions") ?? [])
+        let items = endpoints.flatMap { endpoint in
+            ["reloadContinuationItemsCommand", "appendContinuationItemsAction"].flatMap { endpoint.get($0, "continuationItems") ?? [JSON]() }
         }
 
-        var comments: [VideoComment] = []
-        var continuation: String?
-        var totalCountText: String?
-        var sortTokens: [CommentSort: String] = [:]
+        func parseComment(modern: JSON?, legacy: JSON?, repliesToken: String?) -> VideoComment? {
+            modern.flatMap { parseCommentViewModel($0, entities: entities, toolbarStates: toolbarStates, repliesToken: repliesToken) }
+                ?? legacy.flatMap { parseLegacyComment($0, repliesToken: repliesToken) }
+        }
 
+        var page = CommentsPage(comments: [])
         for item in items {
-            if let header = item["commentsHeaderRenderer"] as? [String: Any] {
-                totalCountText = extractText(header["commentsCount"]) ?? extractText(header["countText"])
-                let subMenu = ((header["sortMenu"] as? [String: Any])?["sortFilterSubMenuRenderer"] as? [String: Any])?["subMenuItems"] as? [[String: Any]] ?? []
-                for (index, entry) in subMenu.enumerated() {
-                    guard let token = ((entry["serviceEndpoint"] as? [String: Any])?["continuationCommand"] as? [String: Any])?["token"] as? String else { continue }
-                    // Titles are localized; YouTube always lists Top first, then Newest.
-                    let sort: CommentSort? = index == 0 ? .top : (index == 1 ? .newest : nil)
-                    if let sort { sortTokens[sort] = token }
+            if let header: JSON = item.get("commentsHeaderRenderer") {
+                page.totalCountText = extractText(header["commentsCount"]) ?? extractText(header["countText"])
+                let subMenu: [JSON] = header.get("sortMenu", "sortFilterSubMenuRenderer", "subMenuItems") ?? []
+                // Titles are localized; YouTube always lists Top first, then Newest.
+                for (sort, entry) in zip([CommentSort.top, .newest], subMenu) {
+                    page.sortTokens[sort] = entry.get("serviceEndpoint", "continuationCommand", "token")
                 }
-            } else if let thread = item["commentThreadRenderer"] as? [String: Any] {
-                let repliesToken = ((thread["replies"] as? [String: Any])?["commentRepliesRenderer"] as? [String: Any])
-                    .flatMap { $0["contents"] as? [[String: Any]] }?
-                    .lazy.compactMap { extractContinuationToken(from: $0) }.first
-                if let viewModel = (thread["commentViewModel"] as? [String: Any])?["commentViewModel"] as? [String: Any],
-                   let comment = parseCommentViewModel(viewModel, entities: entities, toolbarStates: toolbarStates, repliesToken: repliesToken) {
-                    comments.append(comment)
-                } else if let legacy = (thread["comment"] as? [String: Any])?["commentRenderer"] as? [String: Any],
-                          let comment = parseLegacyComment(legacy, repliesToken: repliesToken) {
-                    comments.append(comment)
-                }
-            } else if let viewModel = item["commentViewModel"] as? [String: Any],
-                      let comment = parseCommentViewModel(viewModel, entities: entities, toolbarStates: toolbarStates, repliesToken: nil) {
-                comments.append(comment)
-            } else if let legacy = item["commentRenderer"] as? [String: Any],
-                      let comment = parseLegacyComment(legacy, repliesToken: nil) {
-                comments.append(comment)
+            } else if let thread: JSON = item.get("commentThreadRenderer") {
+                let comment = parseComment(
+                    modern: thread.get("commentViewModel", "commentViewModel"),
+                    legacy: thread.get("comment", "commentRenderer"),
+                    repliesToken: firstContinuationToken(in: thread.get("replies", "commentRepliesRenderer", "contents") ?? [])
+                )
+                if let comment { page.comments.append(comment) }
+            } else if let comment = parseComment(modern: item.get("commentViewModel"), legacy: item.get("commentRenderer"), repliesToken: nil) {
+                page.comments.append(comment)
             } else if let token = extractContinuationToken(from: item) {
-                continuation = token
+                page.continuationToken = token
             }
         }
-
-        var seen = Set<String>()
-        return CommentsPage(
-            comments: comments.filter { seen.insert($0.id).inserted },
-            continuationToken: continuation,
-            totalCountText: totalCountText,
-            sortTokens: sortTokens
-        )
+        page.comments = page.comments.uniqued(by: \.id)
+        return page
     }
 
     private static func parseCommentViewModel(
-        _ viewModel: [String: Any],
-        entities: [String: [String: Any]],
-        toolbarStates: [String: [String: Any]],
-        repliesToken: String?
+        _ viewModel: JSON, entities: [String: JSON], toolbarStates: [String: JSON], repliesToken: String?
     ) -> VideoComment? {
-        guard let key = viewModel["commentKey"] as? String, let entity = entities[key] else { return nil }
-        let properties = entity["properties"] as? [String: Any] ?? [:]
-        let author = entity["author"] as? [String: Any] ?? [:]
-        let toolbar = entity["toolbar"] as? [String: Any] ?? [:]
-        guard let id = properties["commentId"] as? String ?? viewModel["commentId"] as? String else { return nil }
-
-        let text = (properties["content"] as? [String: Any])?["content"] as? String ?? ""
-        let likes = (toolbar["likeCountNotliked"] as? String).flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
-        let replies = (toolbar["replyCount"] as? String).flatMap { $0.isEmpty || $0 == "0" ? nil : $0 }
-        let stateKey = viewModel["toolbarStateKey"] as? String ?? properties["toolbarStateKey"] as? String
-        let heartState = stateKey.flatMap { toolbarStates[$0]?["heartState"] as? String }
-        let channelId = author["channelId"] as? String
+        guard let entity = viewModel.get("commentKey").flatMap({ entities[$0] }),
+              let id: String = entity.get("properties", "commentId") ?? viewModel.get("commentId") else { return nil }
+        func nonEmpty(_ text: String?) -> String? {
+            text.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+        }
+        let replies = nonEmpty(entity.get("toolbar", "replyCount"))
+        let stateKey: String? = viewModel.get("toolbarStateKey") ?? entity.get("properties", "toolbarStateKey")
 
         return VideoComment(
             id: id,
-            authorName: author["displayName"] as? String ?? "Unknown",
-            authorChannelId: channelId?.isEmpty == false ? channelId : nil,
-            authorAvatarURL: (author["avatarThumbnailUrl"] as? String).flatMap(normalizeURL),
-            text: text,
-            publishedText: properties["publishedTime"] as? String,
-            likeCountText: likes,
-            replyCountText: replies,
+            authorName: entity.get("author", "displayName") ?? "Unknown",
+            authorChannelId: nonEmpty(entity.get("author", "channelId")),
+            authorAvatarURL: entity.get("author", "avatarThumbnailUrl").flatMap(normalizeURL),
+            text: entity.get("properties", "content", "content") ?? "",
+            publishedText: entity.get("properties", "publishedTime"),
+            likeCountText: nonEmpty(entity.get("toolbar", "likeCountNotliked")),
+            replyCountText: replies == "0" ? nil : replies,
             repliesContinuation: repliesToken,
             isPinned: viewModel["pinnedText"] != nil,
-            isCreator: author["isCreator"] as? Bool ?? false,
-            isVerified: (author["isVerified"] as? Bool ?? false) || (author["isArtist"] as? Bool ?? false),
-            isHearted: heartState == "TOOLBAR_HEART_STATE_HEARTED"
+            isCreator: entity.get("author", "isCreator") ?? false,
+            isVerified: entity.get("author", "isVerified") == true || entity.get("author", "isArtist") == true,
+            isHearted: stateKey.flatMap { toolbarStates[$0]?.get("heartState") } == "TOOLBAR_HEART_STATE_HEARTED"
         )
     }
 
-    private static func parseLegacyComment(_ dict: [String: Any], repliesToken: String?) -> VideoComment? {
-        guard let id = dict["commentId"] as? String else { return nil }
-        let channelId = ((dict["authorEndpoint"] as? [String: Any])?["browseEndpoint"] as? [String: Any])?["browseId"] as? String
-        let replyCount = dict["replyCount"] as? Int
+    private static func parseLegacyComment(_ dict: JSON, repliesToken: String?) -> VideoComment? {
+        guard let id: String = dict.get("commentId") else { return nil }
+        let replyCount = dict.get("replyCount") ?? 0
         return VideoComment(
             id: id,
             authorName: extractText(dict["authorText"]) ?? "Unknown",
-            authorChannelId: channelId,
-            authorAvatarURL: extractBestThumbnailURL(from: dict["authorThumbnail"] as? [String: Any]),
+            authorChannelId: dict.get("authorEndpoint", "browseEndpoint", "browseId"),
+            authorAvatarURL: extractImageURL(dict["authorThumbnail"]),
             text: extractText(dict["contentText"]) ?? "",
             publishedText: extractText(dict["publishedTimeText"]),
             likeCountText: extractText(dict["voteCount"]),
-            replyCountText: replyCount.flatMap { $0 > 0 ? NumberFormatterHelper.compact($0) : nil },
+            replyCountText: replyCount > 0 ? NumberFormatterHelper.compact(replyCount) : nil,
             repliesContinuation: repliesToken,
             isPinned: dict["pinnedCommentBadge"] != nil,
-            isCreator: dict["authorIsChannelOwner"] as? Bool ?? false,
+            isCreator: dict.get("authorIsChannelOwner") ?? false,
             isHearted: dict["creatorHeart"] != nil
         )
     }
@@ -414,13 +299,11 @@ public enum InnerTubeParsers {
         try parseSearch(root: try parseJSONRoot(from: data))
     }
 
-    internal static func parseSearch(root: [String: Any]) throws -> SearchPage {
-
-        var items: [SearchItem] = []
-        var continuation: String?
-
-        collectSearchItems(from: root, items: &items, continuation: &continuation)
-        return SearchPage(items: deduplicateSearchItems(items), continuationToken: continuation)
+    static func parseSearch(root: JSON) throws -> SearchPage {
+        var page = SearchPage(items: [])
+        collectItems(from: root, videoKeys: ["videoRenderer"], into: &page)
+        page.items = page.items.uniqued(by: \.id)
+        return page
     }
 
     // MARK: - /browse
@@ -429,63 +312,40 @@ public enum InnerTubeParsers {
         try parseBrowse(root: try parseJSONRoot(from: data))
     }
 
-    internal static func parseBrowse(root: [String: Any]) throws -> BrowsePage {
-
-        var videos: [VideoSummary] = []
-        var continuation: String?
+    static func parseBrowse(root: JSON) throws -> BrowsePage {
         var channelHeader: ChannelSummary?
         var bannerURL: URL?
 
-        if let header = root["header"] as? [String: Any] {
-            if let c4 = header["c4TabbedHeaderRenderer"] as? [String: Any] {
-                let id = c4["channelId"] as? String ?? ""
-                let name = c4["title"] as? String ?? ""
-                let handle = extractText(c4["channelHandleText"])
-                let subs = extractText(c4["subscriberCountText"])
-                let avatar = extractBestThumbnailURL(from: c4["avatar"] as? [String: Any])
-                bannerURL = extractBestThumbnailURL(from: c4["banner"] as? [String: Any])
-                if !name.isEmpty {
-                    channelHeader = ChannelSummary(id: id, name: name, handle: handle, avatarURL: avatar, subscriberCountText: subs)
-                }
-            } else if let pageHeader = (header["pageHeaderRenderer"] as? [String: Any])?["content"] as? [String: Any],
-                      let vm = pageHeader["pageHeaderViewModel"] as? [String: Any] {
-                let title = ((vm["title"] as? [String: Any])?["dynamicTextViewModel"] as? [String: Any])
-                    .flatMap { ($0["text"] as? [String: Any])?["content"] as? String } ?? ""
-                let avatarSources = (((((vm["image"] as? [String: Any])?["decoratedAvatarViewModel"] as? [String: Any])?["avatar"] as? [String: Any])?["avatarViewModel"] as? [String: Any])?["image"] as? [String: Any])?["sources"] as? [[String: Any]]
-                let avatar = avatarSources?.last.flatMap { $0["url"] as? String }.flatMap(normalizeURL)
-                let bannerSources = ((vm["banner"] as? [String: Any])?["imageBannerViewModel"] as? [String: Any])
-                    .flatMap { ($0["image"] as? [String: Any])?["sources"] as? [[String: Any]] }
-                bannerURL = bannerSources?.last.flatMap { $0["url"] as? String }.flatMap(normalizeURL)
-                let id = (((root["metadata"] as? [String: Any])?["channelMetadataRenderer"] as? [String: Any])?["externalId"] as? String) ?? ""
-                var handle: String?
-                var subs: String?
-                if let rows = ((vm["metadata"] as? [String: Any])?["contentMetadataViewModel"] as? [String: Any])?["metadataRows"] as? [[String: Any]] {
-                    for row in rows {
-                        for part in row["metadataParts"] as? [[String: Any]] ?? [] {
-                            guard let content = (part["text"] as? [String: Any])?["content"] as? String else { continue }
-                            if handle == nil, content.hasPrefix("@") {
-                                handle = content
-                            } else if subs == nil, content.localizedCaseInsensitiveContains("subscriber") {
-                                subs = content
-                            }
-                        }
-                    }
-                }
-                if !title.isEmpty {
-                    channelHeader = ChannelSummary(id: id, name: title, handle: handle, avatarURL: avatar, subscriberCountText: subs)
-                }
-            }
+        if let c4: JSON = root.get("header", "c4TabbedHeaderRenderer") {
+            bannerURL = extractImageURL(c4["banner"])
+            channelHeader = ChannelSummary(
+                id: c4.get("channelId") ?? "",
+                name: c4.get("title") ?? "",
+                handle: extractText(c4["channelHandleText"]),
+                avatarURL: extractImageURL(c4["avatar"]),
+                subscriberCountText: extractText(c4["subscriberCountText"])
+            )
+        } else if let header: JSON = root.get("header", "pageHeaderRenderer", "content", "pageHeaderViewModel") {
+            bannerURL = extractImageURL(header.get("banner", "imageBannerViewModel", "image", as: Any.self))
+            let metadata = metadataRows(in: header).flatMap { $0 }
+            channelHeader = ChannelSummary(
+                id: root.get("metadata", "channelMetadataRenderer", "externalId") ?? "",
+                name: header.get("title", "dynamicTextViewModel", "text", "content") ?? "",
+                handle: metadata.first { $0.hasPrefix("@") },
+                avatarURL: extractImageURL(header.get("image", "decoratedAvatarViewModel", "avatar", "avatarViewModel", "image", as: Any.self)),
+                subscriberCountText: metadata.first { !$0.hasPrefix("@") && $0.localizedCaseInsensitiveContains("subscriber") }
+            )
         }
+        if channelHeader?.name.isEmpty == true { channelHeader = nil }
 
-        collectBrowseVideos(from: root, videos: &videos, continuation: &continuation)
-        if let channelHeader {
-            videos = videos.map { fillingChannel(of: $0, from: channelHeader) }
-        }
+        var found = SearchPage(items: [])
+        collectItems(from: root, videoKeys: ["videoRenderer", "gridVideoRenderer", "videoCardRenderer"], into: &found)
+        let videos = found.items.compactMap(\.video)
         return BrowsePage(
-            videos: deduplicateVideos(videos),
+            videos: videos.map { video in channelHeader.map { fillingChannel(of: video, from: $0) } ?? video }.uniqued(by: \.id),
             channelHeader: channelHeader,
             bannerURL: bannerURL,
-            continuationToken: continuation
+            continuationToken: found.continuationToken
         )
     }
 
@@ -494,285 +354,140 @@ public enum InnerTubeParsers {
     public static func fillingChannel(of video: VideoSummary, from header: ChannelSummary) -> VideoSummary {
         guard video.channelName == unknownChannelName,
               video.channelId.isEmpty || video.channelId == header.id else { return video }
-        return VideoSummary(
-            id: video.id,
-            title: video.title,
-            channelId: header.id,
-            channelName: header.name,
-            channelAvatarURL: video.channelAvatarURL ?? header.avatarURL,
-            thumbnailURL: video.thumbnailURL,
-            durationSeconds: video.durationSeconds,
-            viewCountText: video.viewCountText,
-            publishedText: video.publishedText,
-            publishedDate: video.publishedDate,
-            isShort: video.isShort,
-            isLive: video.isLive
-        )
+        var filled = video
+        filled.channelId = header.id
+        filled.channelName = header.name
+        filled.channelAvatarURL = video.channelAvatarURL ?? header.avatarURL
+        return filled
     }
 
     // MARK: - Description Chapters
 
     public static func extractChaptersFromDescription(_ description: String) -> [VideoChapter] {
-        guard let regex = chapterRegex else { return [] }
-        let nsRange = NSRange(description.startIndex..<description.endIndex, in: description)
-        let matches = regex.matches(in: description, range: nsRange)
-
-        var chapters: [VideoChapter] = []
-        for match in matches {
-            guard match.numberOfRanges >= 5,
-                  let minRange = Range(match.range(at: 2), in: description),
-                  let secRange = Range(match.range(at: 3), in: description),
-                  let titleRange = Range(match.range(at: 4), in: description),
-                  let minutes = Int(description[minRange]),
-                  let seconds = Int(description[secRange]) else { continue }
-
-            var hours = 0
-            if match.range(at: 1).location != NSNotFound,
-               let hourRange = Range(match.range(at: 1), in: description) {
-                hours = Int(description[hourRange]) ?? 0
-            }
-            let totalSeconds = Double(hours * 3600 + minutes * 60 + seconds)
-            let title = String(description[titleRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !title.isEmpty {
-                chapters.append(VideoChapter(title: title, startSeconds: totalSeconds))
-            }
+        let matches = chapterRegex?.matches(in: description, range: NSRange(description.startIndex..., in: description)) ?? []
+        let chapters = matches.compactMap { match -> VideoChapter? in
+            func group(_ index: Int) -> String? { Range(match.range(at: index), in: description).map { String(description[$0]) } }
+            guard let minutes = group(2).flatMap(Int.init), let seconds = group(3).flatMap(Int.init),
+                  let title = group(4)?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return nil }
+            let hours = group(1).flatMap(Int.init) ?? 0
+            return VideoChapter(title: title, startSeconds: Double(hours * 3600 + minutes * 60 + seconds))
         }
-
-        let sorted = chapters.sorted { $0.startSeconds < $1.startSeconds }
-        return sorted.count >= 2 ? sorted : []
+        return chapters.count >= 2 ? chapters.sorted { $0.startSeconds < $1.startSeconds } : []
     }
 
     // MARK: - Recursive Traversal Helpers
 
-    private static func containsAdRenderer(_ dict: [String: Any]) -> Bool {
-        if dict.count < adRendererKeys.count {
-            for key in dict.keys {
-                if adRendererKeys.contains(key) { return true }
-            }
-            return false
-        }
-        for key in adRendererKeys {
-            if dict[key] != nil { return true }
-        }
-        return false
+    private static func containsAdRenderer(_ dict: JSON) -> Bool {
+        !adRendererKeys.isDisjoint(with: dict.keys)
     }
 
-    private static func collectSearchItems(from node: Any, items: inout [SearchItem], continuation: inout String?) {
+    private static func collectItems(from node: Any, videoKeys: [String], into page: inout SearchPage) {
         if let array = node as? [Any] {
-            for element in array {
-                collectSearchItems(from: element, items: &items, continuation: &continuation)
-            }
+            for element in array { collectItems(from: element, videoKeys: videoKeys, into: &page) }
             return
         }
-        guard let dict = node as? [String: Any] else { return }
-        if containsAdRenderer(dict) { return }
+        guard let dict = node as? JSON, !containsAdRenderer(dict) else { return }
 
-        if let videoDict = dict["videoRenderer"] as? [String: Any],
-           let video = parseVideoRenderer(videoDict) {
-            items.append(.video(video))
+        let video = videoKeys.lazy.compactMap { dict[$0] as? JSON }.first.flatMap(parseVideoRenderer)
+            ?? dict.get("lockupViewModel").flatMap(parseLockupViewModel)
+            ?? dict.get("reelItemRenderer").flatMap(parseReelRenderer)
+            ?? dict.get("shortsLockupViewModel").flatMap(parseShortsLockup)
+        if let item = video.map(SearchItem.video) ?? dict.get("channelRenderer").flatMap(parseChannelRenderer).map(SearchItem.channel) {
+            page.items.append(item)
             return
         }
-        if let lockup = dict["lockupViewModel"] as? [String: Any],
-           let video = parseLockupViewModel(lockup) {
-            items.append(.video(video))
-            return
-        }
-        if let reelDict = dict["reelItemRenderer"] as? [String: Any],
-           let video = parseReelRenderer(reelDict) {
-            items.append(.video(video))
-            return
-        }
-        if let shortsVM = dict["shortsLockupViewModel"] as? [String: Any],
-           let video = parseShortsLockup(shortsVM) {
-            items.append(.video(video))
-            return
-        }
-        if let channelDict = dict["channelRenderer"] as? [String: Any],
-           let channel = parseChannelRenderer(channelDict) {
-            items.append(.channel(channel))
-            return
-        }
-        if continuation == nil, let token = extractContinuationToken(from: dict) {
-            continuation = token
-        }
+        if page.continuationToken == nil { page.continuationToken = extractContinuationToken(from: dict) }
 
-        for (key, value) in dict {
-            if adRendererKeys.contains(key) || skippedTraversalKeys.contains(key) { continue }
-            collectSearchItems(from: value, items: &items, continuation: &continuation)
+        for (key, value) in dict where !skippedTraversalKeys.contains(key) {
+            collectItems(from: value, videoKeys: videoKeys, into: &page)
         }
     }
 
-    private static func collectBrowseVideos(from node: Any, videos: inout [VideoSummary], continuation: inout String?) {
-        if let array = node as? [Any] {
-            for element in array {
-                collectBrowseVideos(from: element, videos: &videos, continuation: &continuation)
-            }
-            return
-        }
-        guard let dict = node as? [String: Any] else { return }
-        if containsAdRenderer(dict) { return }
-
-        if let videoDict = dict["videoRenderer"] as? [String: Any]
-            ?? dict["gridVideoRenderer"] as? [String: Any]
-            ?? dict["videoCardRenderer"] as? [String: Any],
-           let video = parseVideoRenderer(videoDict) {
-            videos.append(video)
-            return
-        }
-        if let lockup = dict["lockupViewModel"] as? [String: Any],
-           let video = parseLockupViewModel(lockup) {
-            videos.append(video)
-            return
-        }
-        if let reelDict = dict["reelItemRenderer"] as? [String: Any],
-           let video = parseReelRenderer(reelDict) {
-            videos.append(video)
-            return
-        }
-        if let shortsVM = dict["shortsLockupViewModel"] as? [String: Any],
-           let video = parseShortsLockup(shortsVM) {
-            videos.append(video)
-            return
-        }
-        if continuation == nil, let token = extractContinuationToken(from: dict) {
-            continuation = token
-        }
-
-        for (key, value) in dict {
-            if adRendererKeys.contains(key) || skippedTraversalKeys.contains(key) { continue }
-            collectBrowseVideos(from: value, videos: &videos, continuation: &continuation)
-        }
-    }
-
-    private static func parseVideoRenderer(_ dict: [String: Any]) -> VideoSummary? {
-        guard let videoId = dict["videoId"] as? String, !videoId.isEmpty else { return nil }
-        let title = extractText(dict["title"]) ?? "Untitled"
-        let ownerRuns = ((dict["ownerText"] as? [String: Any])?["runs"] as? [[String: Any]])
-            ?? ((dict["longBylineText"] as? [String: Any])?["runs"] as? [[String: Any]])
-            ?? ((dict["shortBylineText"] as? [String: Any])?["runs"] as? [[String: Any]])
-            ?? ((dict["bylineText"] as? [String: Any])?["runs"] as? [[String: Any]])
-        let channelName = ownerRuns?.first?["text"] as? String ?? unknownChannelName
-        let channelId = (((ownerRuns?.first?["navigationEndpoint"] as? [String: Any])?["browseEndpoint"] as? [String: Any])?["browseId"] as? String) ?? ""
-        let avatar = extractBestThumbnailURL(from: (((dict["channelThumbnailSupportedRenderers"] as? [String: Any])?["channelThumbnailWithLinkRenderer"] as? [String: Any])?["thumbnail"] as? [String: Any]))
-        let thumbnail = extractBestThumbnailURL(from: dict["thumbnail"] as? [String: Any])
-        let lengthText = extractText(dict["lengthText"])
-        let durationSeconds = lengthText.flatMap(TimeFormatter.parseDuration)
+    private static func parseVideoRenderer(_ dict: JSON) -> VideoSummary? {
+        guard let videoId: String = dict.get("videoId"), !videoId.isEmpty else { return nil }
+        let owner = ["ownerText", "longBylineText", "shortBylineText", "bylineText"].lazy
+            .compactMap { dict.get($0, "runs", as: [JSON].self) }.first?.first
         var viewCountText = extractText(dict["shortViewCountText"]) ?? extractText(dict["viewCountText"])
         var publishedText = extractText(dict["publishedTimeText"])
         // videoCardRenderer (destination channels such as Gaming) packs both into "90M views · 1 month ago".
         if viewCountText == nil, publishedText == nil, let metadata = extractText(dict["metadataText"]) {
             let parts = metadata.components(separatedBy: " · ").map { $0.trimmingCharacters(in: .whitespaces) }
-            viewCountText = parts.first.flatMap { $0.isEmpty ? nil : $0 }
+            viewCountText = parts[0].isEmpty ? nil : parts[0]
             publishedText = parts.count > 1 ? parts[1] : nil
         }
-
-        var isShort = false
-        var isLive = false
-        if let webURL = (((dict["navigationEndpoint"] as? [String: Any])?["commandMetadata"] as? [String: Any])?["webCommandMetadata"] as? [String: Any])?["url"] as? String,
-           webURL.contains("/shorts/") {
-            isShort = true
-        }
-        if let overlays = dict["thumbnailOverlays"] as? [[String: Any]] {
-            for overlay in overlays {
-                if let timeStatus = overlay["thumbnailOverlayTimeStatusRenderer"] as? [String: Any],
-                   let style = timeStatus["style"] as? String {
-                    if style == "SHORTS" { isShort = true }
-                    if style == "LIVE" { isLive = true }
-                }
-            }
-        }
+        let webURL: String? = dict.get("navigationEndpoint", "commandMetadata", "webCommandMetadata", "url")
+        let overlays: [JSON] = dict.get("thumbnailOverlays") ?? []
+        let styles = overlays.compactMap { $0.get("thumbnailOverlayTimeStatusRenderer", "style", as: String.self) }
 
         return VideoSummary(
             id: videoId,
-            title: title,
-            channelId: channelId,
-            channelName: channelName,
-            channelAvatarURL: avatar,
-            thumbnailURL: thumbnail,
-            durationSeconds: durationSeconds,
+            title: extractText(dict["title"]) ?? "Untitled",
+            channelId: owner?.get("navigationEndpoint", "browseEndpoint", "browseId") ?? "",
+            channelName: owner?.get("text") ?? unknownChannelName,
+            channelAvatarURL: extractImageURL(
+                dict.get("channelThumbnailSupportedRenderers", "channelThumbnailWithLinkRenderer", "thumbnail", as: Any.self)
+            ),
+            thumbnailURL: extractImageURL(dict["thumbnail"]),
+            durationSeconds: extractText(dict["lengthText"]).flatMap(TimeFormatter.parseDuration),
             viewCountText: viewCountText,
             publishedText: publishedText,
-            isShort: isShort,
-            isLive: isLive
+            isShort: webURL?.contains("/shorts/") == true || styles.contains("SHORTS"),
+            isLive: styles.contains("LIVE")
         )
     }
 
-    private static func parseLockupViewModel(_ dict: [String: Any]) -> VideoSummary? {
-        guard let contentId = dict["contentId"] as? String, !contentId.isEmpty else { return nil }
-        let contentType = dict["contentType"] as? String ?? ""
-        if !contentType.isEmpty && contentType != "LOCKUP_CONTENT_TYPE_VIDEO" {
-            return nil
-        }
+    /// The texts of each row of a view model's metadata. Rows without text (badges) don't count.
+    private static func metadataRows(in viewModel: JSON) -> [[String]] {
+        let rows: [JSON] = viewModel.get("metadata", "contentMetadataViewModel", "metadataRows") ?? []
+        return rows
+            .map { ($0.get("metadataParts") ?? [JSON]()).compactMap { $0.get("text", "content") } }
+            .filter { !$0.isEmpty }
+    }
 
-        let metadataVM = (dict["metadata"] as? [String: Any])?["lockupMetadataViewModel"] as? [String: Any]
-        let title = ((metadataVM?["title"] as? [String: Any])?["content"] as? String) ?? "Untitled"
+    private static func parseLockupViewModel(_ dict: JSON) -> VideoSummary? {
+        guard let contentId: String = dict.get("contentId"), !contentId.isEmpty,
+              ["", "LOCKUP_CONTENT_TYPE_VIDEO"].contains(dict.get("contentType") ?? "") else { return nil }
+        let metadata: JSON = dict.get("metadata", "lockupMetadataViewModel") ?? [:]
 
-        var channelName = unknownChannelName
-        var viewCountText: String?
-        var publishedText: String?
-        if let rows = ((metadataVM?["metadata"] as? [String: Any])?["contentMetadataViewModel"] as? [String: Any])?["metadataRows"] as? [[String: Any]] {
-            // Rows without text (badges) don't count.
-            var textRows = rows
-                .map { row in
-                    (row["metadataParts"] as? [[String: Any]] ?? [])
-                        .compactMap { ($0["text"] as? [String: Any])?["content"] as? String }
-                }
-                .filter { !$0.isEmpty }
-            // Usually [channel], [views, date]. Channel pages only have the second row.
-            if textRows.count > 1 || textRows.first.map(isViewsAndDateRow) == false {
-                channelName = textRows.removeFirst()[0]
-            }
-            if let stats = textRows.first {
-                if stats.count == 1, isPublishedText(stats[0]) {
-                    publishedText = stats[0]
-                } else {
-                    viewCountText = stats[0]
-                    publishedText = stats.count > 1 ? stats[1] : nil
-                }
-            }
-        }
-
-        let thumbSources = (((dict["contentImage"] as? [String: Any])?["thumbnailViewModel"] as? [String: Any])?["image"] as? [String: Any])?["sources"] as? [[String: Any]]
-        let thumbnail = thumbSources?.last.flatMap { $0["url"] as? String }.flatMap(normalizeURL)
-
-        let avatarSources = (((((metadataVM?["image"] as? [String: Any])?["decoratedAvatarViewModel"] as? [String: Any])?["avatar"] as? [String: Any])?["avatarViewModel"] as? [String: Any])?["image"] as? [String: Any])?["sources"] as? [[String: Any]]
-        let avatar = avatarSources?.last.flatMap { $0["url"] as? String }.flatMap(normalizeURL)
-
-        let channelId = (((((metadataVM?["image"] as? [String: Any])?["decoratedAvatarViewModel"] as? [String: Any])?["rendererContext"] as? [String: Any])?["commandContext"] as? [String: Any])?["onTap"] as? [String: Any])
-            .flatMap { ($0["innertubeCommand"] as? [String: Any])?["browseEndpoint"] as? [String: Any] }
-            .flatMap { $0["browseId"] as? String } ?? ""
-
-        var durationSeconds: Int?
-        var isLive = false
-        if let overlays = ((dict["contentImage"] as? [String: Any])?["thumbnailViewModel"] as? [String: Any])?["overlays"] as? [[String: Any]] {
-            for overlay in overlays {
-                if let badges = (overlay["thumbnailBottomOverlayViewModel"] as? [String: Any])?["badges"] as? [[String: Any]] {
-                    for badge in badges {
-                        if let text = (badge["thumbnailBadgeViewModel"] as? [String: Any])?["text"] as? String {
-                            if text.uppercased() == "LIVE" {
-                                isLive = true
-                            } else if let secs = TimeFormatter.parseDuration(text) {
-                                durationSeconds = secs
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        return VideoSummary(
+        var video = VideoSummary(
             id: contentId,
-            title: title,
-            channelId: channelId,
-            channelName: channelName,
-            channelAvatarURL: avatar,
-            thumbnailURL: thumbnail,
-            durationSeconds: durationSeconds,
-            viewCountText: viewCountText,
-            publishedText: publishedText,
-            isShort: false,
-            isLive: isLive
+            title: metadata.get("title", "content") ?? "Untitled",
+            channelId: metadata.get(
+                "image", "decoratedAvatarViewModel", "rendererContext", "commandContext", "onTap",
+                "innertubeCommand", "browseEndpoint", "browseId"
+            ) ?? "",
+            channelName: unknownChannelName,
+            channelAvatarURL: extractImageURL(
+                metadata.get("image", "decoratedAvatarViewModel", "avatar", "avatarViewModel", "image", as: Any.self)
+            ),
+            thumbnailURL: extractImageURL(dict.get("contentImage", "thumbnailViewModel", "image", as: Any.self))
         )
+
+        // Usually [channel], [views, date]. Channel pages only have the second row.
+        var rows = metadataRows(in: metadata)
+        if rows.count > 1 || rows.first.map(isViewsAndDateRow) == false {
+            video.channelName = rows.removeFirst()[0]
+        }
+        if let stats = rows.first {
+            if stats.count == 1, isPublishedText(stats[0]) {
+                video.publishedText = stats[0]
+            } else {
+                video.viewCountText = stats[0]
+                video.publishedText = stats.count > 1 ? stats[1] : nil
+            }
+        }
+
+        for overlay in dict.get("contentImage", "thumbnailViewModel", "overlays") ?? [JSON]() {
+            for badge in overlay.get("thumbnailBottomOverlayViewModel", "badges") ?? [JSON]() {
+                guard let text: String = badge.get("thumbnailBadgeViewModel", "text") else { continue }
+                if text.uppercased() == "LIVE" {
+                    video.isLive = true
+                } else if let seconds = TimeFormatter.parseDuration(text) {
+                    video.durationSeconds = seconds
+                }
+            }
+        }
+        return video
     }
 
     /// Tells [views, date] from [channel]. Requests always ask for English (`hl=en`).
@@ -791,124 +506,83 @@ public enum InnerTubeParsers {
         ) != nil
     }
 
-    private static func parseReelRenderer(_ dict: [String: Any]) -> VideoSummary? {
-        guard let videoId = dict["videoId"] as? String, !videoId.isEmpty else { return nil }
-        let title = extractText(dict["headline"]) ?? "Short"
-        let thumbnail = extractBestThumbnailURL(from: dict["thumbnail"] as? [String: Any])
-        let viewCountText = extractText(dict["viewCountText"])
-        return VideoSummary(
-            id: videoId,
-            title: title,
-            channelId: "",
-            channelName: "Shorts",
-            thumbnailURL: thumbnail,
-            viewCountText: viewCountText,
-            isShort: true
+    private static func parseReelRenderer(_ dict: JSON) -> VideoSummary? {
+        makeShort(
+            id: dict.get("videoId"), title: extractText(dict["headline"]),
+            thumbnail: dict["thumbnail"], views: extractText(dict["viewCountText"])
         )
     }
 
-    private static func parseShortsLockup(_ dict: [String: Any]) -> VideoSummary? {
-        guard let videoId = (((dict["onTap"] as? [String: Any])?["innertubeCommand"] as? [String: Any])?["reelWatchEndpoint"] as? [String: Any])?["videoId"] as? String,
-              !videoId.isEmpty else { return nil }
-        let title = (((dict["overlayMetadata"] as? [String: Any])?["primaryText"] as? [String: Any])?["content"] as? String) ?? "Short"
-        let views = (((dict["overlayMetadata"] as? [String: Any])?["secondaryText"] as? [String: Any])?["content"] as? String)
-        let sources = ((dict["thumbnail"] as? [String: Any])?["sources"] as? [[String: Any]])
-        let thumbnail = sources?.last.flatMap { $0["url"] as? String }.flatMap(normalizeURL)
-        return VideoSummary(
-            id: videoId,
-            title: title,
-            channelId: "",
-            channelName: "Shorts",
-            thumbnailURL: thumbnail,
-            viewCountText: views,
-            isShort: true
+    private static func parseShortsLockup(_ dict: JSON) -> VideoSummary? {
+        makeShort(
+            id: dict.get("onTap", "innertubeCommand", "reelWatchEndpoint", "videoId"),
+            title: dict.get("overlayMetadata", "primaryText", "content"),
+            thumbnail: dict["thumbnail"], views: dict.get("overlayMetadata", "secondaryText", "content")
         )
     }
 
-    private static func parseChannelRenderer(_ dict: [String: Any]) -> ChannelSummary? {
-        guard let channelId = dict["channelId"] as? String, !channelId.isEmpty else { return nil }
-        let name = extractText(dict["title"]) ?? "Unknown Channel"
-        let avatar = extractBestThumbnailURL(from: dict["thumbnail"] as? [String: Any])
-        let handle = extractText(dict["subscriberCountText"])
+    private static func makeShort(id: String?, title: String?, thumbnail: Any?, views: String?) -> VideoSummary? {
+        guard let id, !id.isEmpty else { return nil }
+        return VideoSummary(
+            id: id, title: title ?? "Short", channelId: "", channelName: "Shorts",
+            thumbnailURL: extractImageURL(thumbnail), viewCountText: views, isShort: true
+        )
+    }
+
+    private static func parseChannelRenderer(_ dict: JSON) -> ChannelSummary? {
+        guard let channelId: String = dict.get("channelId"), !channelId.isEmpty else { return nil }
         // YouTube puts the handle in `subscriberCountText` and the subscribers in `videoCountText`, when there are any.
-        let subs = extractText(dict["videoCountText"]) ?? (handle?.hasPrefix("@") == true ? nil : handle)
-        let snippet = extractText(dict["descriptionSnippet"])
+        let handleOrCount = extractText(dict["subscriberCountText"])
+        let isHandle = handleOrCount?.hasPrefix("@") == true
         return ChannelSummary(
             id: channelId,
-            name: name,
-            handle: handle?.hasPrefix("@") == true ? handle : nil,
-            avatarURL: avatar,
-            subscriberCountText: subs,
-            descriptionSnippet: snippet
+            name: extractText(dict["title"]) ?? unknownChannelName,
+            handle: isHandle ? handleOrCount : nil,
+            avatarURL: extractImageURL(dict["thumbnail"]),
+            subscriberCountText: extractText(dict["videoCountText"]) ?? (isHandle ? nil : handleOrCount),
+            descriptionSnippet: extractText(dict["descriptionSnippet"])
         )
     }
 
-    private static func extractMacroMarkersChapters(from panels: [[String: Any]]) -> [VideoChapter] {
+    private static func extractMacroMarkersChapters(from panels: [JSON]) -> [VideoChapter] {
         var result: [VideoChapter] = []
         func walk(_ node: Any) {
-            if let arr = node as? [Any] { arr.forEach(walk); return }
-            guard let dict = node as? [String: Any] else { return }
-            if let marker = dict["macroMarkersListItemRenderer"] as? [String: Any] {
-                let title = extractText(marker["title"]) ?? ""
-                let timeStr = extractText(marker["timeDescription"]) ?? ""
-                let thumb = extractBestThumbnailURL(from: marker["thumbnail"] as? [String: Any])
-                if !title.isEmpty, let secs = TimeFormatter.parseDuration(timeStr) {
-                    result.append(VideoChapter(title: title, startSeconds: Double(secs), thumbnailURL: thumb))
-                }
-                return
+            if let array = node as? [Any] { array.forEach(walk); return }
+            guard let dict = node as? JSON else { return }
+            guard let marker: JSON = dict.get("macroMarkersListItemRenderer") else { dict.values.forEach(walk); return }
+            if let title = extractText(marker["title"]), !title.isEmpty,
+               let seconds = extractText(marker["timeDescription"]).flatMap(TimeFormatter.parseDuration) {
+                result.append(VideoChapter(title: title, startSeconds: Double(seconds), thumbnailURL: extractImageURL(marker["thumbnail"])))
             }
-            for (_, v) in dict { walk(v) }
         }
         walk(panels)
-        var seenStarts = Set<Int>()
-        return result
-            .sorted { $0.startSeconds < $1.startSeconds }
-            .filter { seenStarts.insert(Int($0.startSeconds)).inserted }
+        return result.sorted { $0.startSeconds < $1.startSeconds }.uniqued { Int($0.startSeconds) }
     }
 
-    private static func extractContinuationToken(from dict: [String: Any]) -> String? {
-        guard let item = dict["continuationItemRenderer"] as? [String: Any] else { return nil }
-        if let token = ((item["continuationEndpoint"] as? [String: Any])?["continuationCommand"] as? [String: Any])?["token"] as? String {
-            return token
-        }
-        // Reply threads page with a "Show more replies" button instead of an endpoint.
-        if let token = ((((item["button"] as? [String: Any])?["buttonRenderer"] as? [String: Any])?["command"] as? [String: Any])?["continuationCommand"] as? [String: Any])?["token"] as? String {
-            return token
-        }
-        return nil
+    private static func firstContinuationToken(in items: [JSON]) -> String? {
+        items.lazy.compactMap(extractContinuationToken).first
+    }
+
+    private static func extractContinuationToken(from dict: JSON) -> String? {
+        dict.get("continuationItemRenderer", "continuationEndpoint", "continuationCommand", "token")
+            // Reply threads page with a "Show more replies" button instead of an endpoint.
+            ?? dict.get("continuationItemRenderer", "button", "buttonRenderer", "command", "continuationCommand", "token")
     }
 
     private static func extractText(_ node: Any?) -> String? {
-        guard let dict = node as? [String: Any] else { return node as? String }
-        if let simple = dict["simpleText"] as? String { return simple }
-        if let runs = dict["runs"] as? [[String: Any]] {
-            let joined = runs.compactMap { $0["text"] as? String }.joined()
-            return joined.isEmpty ? nil : joined
-        }
-        return nil
+        guard let dict = node as? JSON else { return node as? String }
+        if let simple: String = dict.get("simpleText") { return simple }
+        let joined = (dict.get("runs") ?? [JSON]()).compactMap { $0.get("text") }.joined()
+        return joined.isEmpty ? nil : joined
     }
 
-    private static func extractBestThumbnailURL(from dict: [String: Any]?) -> URL? {
-        guard let thumbnails = dict?["thumbnails"] as? [[String: Any]],
-              let best = thumbnails.last,
-              let urlStr = best["url"] as? String else { return nil }
-        return normalizeURL(urlStr)
+    /// The largest image of a `thumbnails` or `sources` list.
+    private static func extractImageURL(_ node: Any?) -> URL? {
+        guard let dict = node as? JSON, let images: [JSON] = dict.get("thumbnails") ?? dict.get("sources") else { return nil }
+        return images.last?.get("url").flatMap(normalizeURL)
     }
 
     private static func normalizeURL(_ raw: String) -> URL? {
-        if raw.hasPrefix("//") {
-            return URL(string: "https:" + raw)
-        }
-        return URL(string: raw)
-    }
-
-    private static func deduplicateVideos(_ videos: [VideoSummary]) -> [VideoSummary] {
-        var seen = Set<String>()
-        return videos.filter { seen.insert($0.id).inserted }
-    }
-
-    private static func deduplicateSearchItems(_ items: [SearchItem]) -> [SearchItem] {
-        var seen = Set<String>()
-        return items.filter { seen.insert($0.id).inserted }
+        URL(string: raw.hasPrefix("//") ? "https:" + raw : raw)
     }
 }

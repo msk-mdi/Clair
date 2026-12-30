@@ -5,44 +5,16 @@ public struct InnerTubeClientProfile: Sendable {
     public let clientVersion: String
     public let clientHeaderID: String
     public let userAgent: String
-    public let deviceMake: String?
-    public let deviceModel: String?
-    public let osName: String?
-    public let osVersion: String?
-    public let androidSdkVersion: Int?
-    public let isWebClient: Bool
-    public let embedURL: String?
+    public var deviceMake: String?
+    public var deviceModel: String?
+    public var osName: String?
+    public var osVersion: String?
+    public var androidSdkVersion: Int?
+    public var isWebClient = false
+    public var embedURL: String?
     /// Whether `/player` requests carry the session visitorData. ANDROID must not: with visitorData YouTube
     /// omits the progressive itag=18 stream, the only one that stays readable past the first minute without a PO token.
-    public let sendsVisitorDataToPlayer: Bool
-
-    public init(
-        clientName: String,
-        clientVersion: String,
-        clientHeaderID: String,
-        userAgent: String,
-        deviceMake: String? = nil,
-        deviceModel: String? = nil,
-        osName: String? = nil,
-        osVersion: String? = nil,
-        androidSdkVersion: Int? = nil,
-        isWebClient: Bool = false,
-        embedURL: String? = nil,
-        sendsVisitorDataToPlayer: Bool = true
-    ) {
-        self.clientName = clientName
-        self.clientVersion = clientVersion
-        self.clientHeaderID = clientHeaderID
-        self.userAgent = userAgent
-        self.deviceMake = deviceMake
-        self.deviceModel = deviceModel
-        self.osName = osName
-        self.osVersion = osVersion
-        self.androidSdkVersion = androidSdkVersion
-        self.isWebClient = isWebClient
-        self.embedURL = embedURL
-        self.sendsVisitorDataToPlayer = sendsVisitorDataToPlayer
-    }
+    public var sendsVisitorDataToPlayer = true
 
     public static let ios = InnerTubeClientProfile(
         clientName: "IOS",
@@ -110,31 +82,28 @@ public struct InnerTubeClientProfile: Sendable {
         isWebClient: true
     )
 
-    public func contextDictionary(hl: String = "en", gl: String = "US", visitorData: String? = nil) -> [String: Any] {
+    public func contextDictionary(visitorData: String?) -> [String: Any] {
         var client: [String: Any] = [
             "clientName": clientName,
             "clientVersion": clientVersion,
-            "hl": hl,
-            "gl": gl
+            "hl": "en",
+            "gl": "US"
         ]
-        if let deviceMake { client["deviceMake"] = deviceMake }
-        if let deviceModel { client["deviceModel"] = deviceModel }
-        if let osName { client["osName"] = osName }
-        if let osVersion { client["osVersion"] = osVersion }
-        if let androidSdkVersion { client["androidSdkVersion"] = androidSdkVersion }
-        if let visitorData, !visitorData.isEmpty { client["visitorData"] = visitorData }
+        client["deviceMake"] = deviceMake
+        client["deviceModel"] = deviceModel
+        client["osName"] = osName
+        client["osVersion"] = osVersion
+        client["androidSdkVersion"] = androidSdkVersion
+        client["visitorData"] = visitorData
 
         var context: [String: Any] = ["client": client]
-        if let embedURL {
-            context["thirdParty"] = ["embedUrl": embedURL]
-        }
+        context["thirdParty"] = embedURL.map { ["embedUrl": $0] }
         return context
     }
 
-    public func headers(visitorData: String? = nil) -> [String: String] {
+    public func headers(visitorData: String?) -> [String: String] {
         var result: [String: String] = [
             "Content-Type": "application/json",
-            "User-Agent": userAgent,
             "X-YouTube-Client-Name": clientHeaderID,
             "X-YouTube-Client-Version": clientVersion,
             "Accept-Language": "en-US,en;q=0.9"
@@ -143,9 +112,7 @@ public struct InnerTubeClientProfile: Sendable {
             result["Origin"] = "https://www.youtube.com"
             result["Referer"] = "https://www.youtube.com/"
         }
-        if let visitorData, !visitorData.isEmpty {
-            result["X-Goog-Visitor-Id"] = visitorData
-        }
+        result["X-Goog-Visitor-Id"] = visitorData
         return result
     }
 }

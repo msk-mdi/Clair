@@ -76,7 +76,6 @@ final class ClairCoreTests: XCTestCase {
         XCTAssertEqual(streams.adaptiveVideoFormats.count, 1)
         XCTAssertEqual(streams.adaptiveAudioFormats.count, 1)
         XCTAssertEqual(streams.bestAudioStream?.itag, 140)
-        XCTAssertEqual(streams.availableHeights, [1080, 360])
     }
 
     func testAdaptiveMP4VideoStreamSelectionRespectsMaxHeight() {
@@ -489,7 +488,7 @@ final class ClairCoreTests: XCTestCase {
     }
 
     func testChannelRSSCacheTTLAndETag304() async throws {
-        let xml = Data("""
+        let xml = """
         <?xml version="1.0" encoding="UTF-8"?>
         <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">
           <entry>
@@ -500,53 +499,33 @@ final class ClairCoreTests: XCTestCase {
             <published>2026-12-01T14:00:00+00:00</published>
           </entry>
         </feed>
-        """.utf8)
+        """
 
-        let state = MockURLProtocolState()
-        MockRSSURLProtocol.handler = { request in
-            state.recordCachePolicy(request.cachePolicy)
-            let count = state.increment()
-            if count == 1 {
-                let response = HTTPURLResponse(
-                    url: request.url!,
-                    statusCode: 200,
-                    httpVersion: nil,
-                    headerFields: ["ETag": "\"v1-etag\""]
-                )!
-                return (response, xml)
-            } else {
-                state.recordIfNoneMatch(request.value(forHTTPHeaderField: "If-None-Match"))
-                let response = HTTPURLResponse(
-                    url: request.url!,
-                    statusCode: 304,
-                    httpVersion: nil,
-                    headerFields: ["ETag": "\"v1-etag\""]
-                )!
-                return (response, Data())
-            }
+        var requests: [URLRequest] = []
+        MockURLProtocol.headers = ["ETag": "\"v1-etag\""]
+        MockURLProtocol.handler = { request in
+            requests.append(request)
+            return requests.count == 1 ? (200, xml) : (304, "")
         }
-        defer { MockRSSURLProtocol.handler = nil }
-
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockRSSURLProtocol.self]
-        let client = ChannelRSSClient(session: URLSession(configuration: config), cacheTTL: 300)
+        defer { MockURLProtocol.reset() }
+        let client = ChannelRSSClient(session: MockURLProtocol.makeSession(), cacheTTL: 300)
 
         // 1st call hits network
         let first = try await client.fetchChannelVideos(channelId: "UCcacheTest")
         XCTAssertEqual(first.map(\.id), ["cachedVid1"])
-        XCTAssertEqual(state.requestCount, 1)
+        XCTAssertEqual(requests.count, 1)
 
         // 2nd call within TTL serves from cache without hitting network
         let second = try await client.fetchChannelVideos(channelId: "UCcacheTest")
         XCTAssertEqual(second.map(\.id), ["cachedVid1"])
-        XCTAssertEqual(state.requestCount, 1)
+        XCTAssertEqual(requests.count, 1)
 
         // Forced refresh sends If-None-Match and reuses cached videos on 304
         let third = try await client.fetchChannelVideos(channelId: "UCcacheTest", forceRefresh: true)
         XCTAssertEqual(third.map(\.id), ["cachedVid1"])
-        XCTAssertEqual(state.requestCount, 2)
-        XCTAssertEqual(state.lastIfNoneMatch, "\"v1-etag\"")
-        XCTAssertEqual(state.lastCachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests.last?.value(forHTTPHeaderField: "If-None-Match"), "\"v1-etag\"")
+        XCTAssertEqual(requests.last?.cachePolicy, .reloadIgnoringLocalCacheData)
     }
 
     func testSponsorBlockPrefixLengths() {
@@ -554,68 +533,4 @@ final class ClairCoreTests: XCTestCase {
         XCTAssertEqual(SponsorBlockClient.sha256Prefix(for: "dQw4w9WgXcQ", length: 5), "5f6b0")
         XCTAssertEqual(SponsorBlockClient.sha256Prefix(for: "dQw4w9WgXcQ", length: 0), "")
     }
-}
-
-private final class MockURLProtocolState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _requestCount = 0
-    private var _lastIfNoneMatch: String?
-    private var _lastCachePolicy: URLRequest.CachePolicy?
-
-    var requestCount: Int {
-        lock.lock(); defer { lock.unlock() }
-        return _requestCount
-    }
-
-    var lastIfNoneMatch: String? {
-        lock.lock(); defer { lock.unlock() }
-        return _lastIfNoneMatch
-    }
-
-    var lastCachePolicy: URLRequest.CachePolicy? {
-        lock.lock(); defer { lock.unlock() }
-        return _lastCachePolicy
-    }
-
-    func increment() -> Int {
-        lock.lock(); defer { lock.unlock() }
-        _requestCount += 1
-        return _requestCount
-    }
-
-    func recordIfNoneMatch(_ value: String?) {
-        lock.lock(); defer { lock.unlock() }
-        _lastIfNoneMatch = value
-    }
-
-    func recordCachePolicy(_ value: URLRequest.CachePolicy) {
-        lock.lock(); defer { lock.unlock() }
-        _lastCachePolicy = value
-    }
-}
-
-private final class MockRSSURLProtocol: URLProtocol {
-    static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        guard let handler = Self.handler else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
-            return
-        }
-        do {
-            let (response, data) = try handler(request)
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            if !data.isEmpty {
-                client?.urlProtocol(self, didLoad: data)
-            }
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
 }

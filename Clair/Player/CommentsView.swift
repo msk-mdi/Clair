@@ -56,31 +56,25 @@ struct CommentsTeaser: View {
 
     @ViewBuilder
     private var preview: some View {
-        if video.commentsContinuation == nil {
-            Text(engine.isLoadingNext ? "Loading comments…" : "Comments are turned off or unavailable.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        } else if let comment = firstPage?.comments.first {
+        if video.commentsContinuation != nil, let comment = firstPage?.comments.first {
             HStack(alignment: .top, spacing: 8) {
-                CommentAvatar(url: comment.authorAvatarURL, size: 24)
+                AvatarImage(url: comment.authorAvatarURL, size: 24)
                 Text(comment.text)
                     .font(.caption)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
             }
-        } else if firstPage != nil {
-            Text("No comments yet.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        } else if loadFailed {
-            Text("Couldn't load comments. Tap to retry.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         } else {
-            Text("Loading comments…")
+            Text(statusText)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    private var statusText: String {
+        if video.commentsContinuation == nil, !engine.isLoadingNext { return "Comments are turned off or unavailable." }
+        if video.commentsContinuation != nil, firstPage != nil { return "No comments yet." }
+        return loadFailed ? "Couldn't load comments. Tap to retry." : "Loading comments…"
     }
 
     private func loadFirstPage() async {
@@ -160,27 +154,8 @@ struct CommentsPanel: View {
                         }
                 }
 
-                if isLoading {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .listRowSeparator(.hidden)
-                } else if let errorMessage {
-                    VStack(spacing: 8) {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Button("Retry") {
-                            comments.isEmpty ? startReload(token: currentFirstToken) : startLoadMore()
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .listRowSeparator(.hidden)
-                } else if comments.isEmpty {
-                    Text("No comments yet.")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .listRowSeparator(.hidden)
+                CommentsStatusRow(isLoading: isLoading, errorMessage: errorMessage, emptyText: comments.isEmpty ? "No comments yet." : nil) {
+                    comments.isEmpty ? startReload(token: sortTokens[sort] ?? firstPageToken) : startLoadMore()
                 }
             }
             .listStyle(.plain)
@@ -215,51 +190,64 @@ struct CommentsPanel: View {
         }
     }
 
-    private var currentFirstToken: String { sortTokens[sort] ?? firstPageToken }
-
     private func startReload(token: String) {
-        loadTask?.cancel()
-        loadTask = Task { await reload(token: token) }
+        comments = []
+        nextToken = nil
+        load(token: token)
     }
 
     private func startLoadMore() {
-        guard !isLoading, nextToken != nil else { return }
-        loadTask?.cancel()
-        loadTask = Task { await loadMore() }
+        guard !isLoading, let nextToken else { return }
+        load(token: nextToken)
     }
 
-    private func reload(token: String) async {
-        comments = []
-        nextToken = nil
+    /// Replaces any load still running, and adds the page to `comments`.
+    private func load(token: String) {
+        loadTask?.cancel()
         errorMessage = nil
         isLoading = true
-        defer { if !Task.isCancelled { isLoading = false } }
-        do {
-            let page = try await engine.innerTube.fetchComments(continuation: token)
-            guard !Task.isCancelled else { return }
-            comments = page.comments
-            nextToken = page.continuationToken
-            if !page.sortTokens.isEmpty { sortTokens = page.sortTokens }
-        } catch {
-            guard !Task.isCancelled else { return }
-            errorMessage = error.localizedDescription
+        loadTask = Task {
+            defer { if !Task.isCancelled { isLoading = false } }
+            do {
+                let page = try await engine.innerTube.fetchComments(continuation: token)
+                guard !Task.isCancelled else { return }
+                let known = Set(comments.map(\.id))
+                comments += page.comments.filter { !known.contains($0.id) }
+                nextToken = page.continuationToken
+                if !page.sortTokens.isEmpty { sortTokens = page.sortTokens }
+            } catch {
+                if !Task.isCancelled { errorMessage = error.localizedDescription }
+            }
         }
     }
+}
 
-    private func loadMore() async {
-        guard !isLoading, let token = nextToken else { return }
-        errorMessage = nil
-        isLoading = true
-        defer { if !Task.isCancelled { isLoading = false } }
-        do {
-            let page = try await engine.innerTube.fetchComments(continuation: token)
-            guard !Task.isCancelled else { return }
-            let known = Set(comments.map(\.id))
-            comments += page.comments.filter { !known.contains($0.id) }
-            nextToken = page.continuationToken
-        } catch {
-            guard !Task.isCancelled else { return }
-            errorMessage = error.localizedDescription
+/// The last row of a comment list: loading, failed or empty.
+private struct CommentsStatusRow: View {
+    let isLoading: Bool
+    let errorMessage: String?
+    /// Set when there is nothing to show.
+    let emptyText: String?
+    let onRetry: () -> Void
+
+    var body: some View {
+        if isLoading || errorMessage != nil || emptyText != nil {
+            VStack(spacing: 8) {
+                if isLoading {
+                    ProgressView()
+                } else if let errorMessage {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Retry", action: onRetry)
+                        .buttonStyle(.bordered)
+                } else if let emptyText {
+                    Text(emptyText)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .listRowSeparator(.hidden)
         }
     }
 }
@@ -307,6 +295,8 @@ private struct CloseCommentsButton: View {
 
 // MARK: - Rows
 
+private func repliesLabel(_ count: String) -> String { "\(count) \(count == "1" ? "reply" : "replies")" }
+
 /// A top-level comment with a "N replies" button that opens its thread.
 private struct CommentThreadRow: View {
     let comment: VideoComment
@@ -319,7 +309,7 @@ private struct CommentThreadRow: View {
             if let replyCount = comment.replyCountText, comment.repliesContinuation != nil {
                 Button(action: onOpenReplies) {
                     HStack(spacing: 4) {
-                        Text("\(replyCount) \(replyCount == "1" ? "reply" : "replies")")
+                        Text(repliesLabel(replyCount))
                         Image(systemName: "chevron.right")
                             .font(.caption2.weight(.bold))
                     }
@@ -367,31 +357,15 @@ private struct CommentRepliesView: View {
                         }
                 }
 
-                if isLoading {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .listRowSeparator(.hidden)
-                } else if let errorMessage {
-                    VStack(spacing: 8) {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Button("Retry") {
-                            Task { didLoadFirstPage ? await loadMore() : await loadFirstPage() }
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .listRowSeparator(.hidden)
-                } else if didLoadFirstPage && replies.isEmpty {
-                    Text("No replies.")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .listRowSeparator(.hidden)
+                CommentsStatusRow(
+                    isLoading: isLoading, errorMessage: errorMessage,
+                    emptyText: didLoadFirstPage && replies.isEmpty ? "No replies." : nil
+                ) {
+                    Task { didLoadFirstPage ? await loadMore() : await loadFirstPage() }
                 }
             } header: {
                 if let count = parent.replyCountText {
-                    Text("\(count) \(count == "1" ? "reply" : "replies")")
+                    Text(repliesLabel(count))
                 }
             }
         }
@@ -444,7 +418,7 @@ private struct CommentRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            CommentAvatar(url: comment.authorAvatarURL, size: avatarSize)
+            AvatarImage(url: comment.authorAvatarURL, size: avatarSize)
             VStack(alignment: .leading, spacing: 4) {
                 if comment.isPinned {
                     // Not a `Label`: in a list, its icon takes a wide fixed column.
@@ -499,19 +473,6 @@ private struct CommentRow: View {
     }
 }
 
-private struct CommentAvatar: View {
-    let url: URL?
-    let size: CGFloat
-
-    var body: some View {
-        CachedAsyncImage(url: url, targetPixelSize: size * 3) {
-            Circle().fill(Color(.tertiarySystemFill))
-        }
-        .frame(width: size, height: size)
-        .clipShape(Circle())
-    }
-}
-
 // MARK: - Text with tappable timestamps and links
 
 enum CommentText {
@@ -522,8 +483,7 @@ enum CommentText {
 
     static func attributed(_ text: String) -> AttributedString {
         var result = AttributedString(text)
-        let ns = text as NSString
-        let fullRange = NSRange(location: 0, length: ns.length)
+        let fullRange = NSRange(text.startIndex..., in: text)
 
         func apply(_ range: NSRange, url: URL) {
             guard let stringRange = Range(range, in: text),
@@ -542,9 +502,8 @@ enum CommentText {
         timestampRegex?.enumerateMatches(in: text, range: fullRange) { match, _, _ in
             guard let match else { return }
             guard !linkRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) else { return }
-            let hours = match.range(at: 1).location == NSNotFound ? 0 : Int(ns.substring(with: match.range(at: 1))) ?? 0
-            let minutes = Int(ns.substring(with: match.range(at: 2))) ?? 0
-            let seconds = Int(ns.substring(with: match.range(at: 3))) ?? 0
+            let parts = (1...3).map { Range(match.range(at: $0), in: text).flatMap { Int(text[$0]) } ?? 0 }
+            let (hours, minutes, seconds) = (parts[0], parts[1], parts[2])
             guard seconds < 60, hours == 0 || minutes < 60,
                   let url = URL(string: "\(seekScheme)://\(hours * 3600 + minutes * 60 + seconds)") else { return }
             apply(match.range, url: url)

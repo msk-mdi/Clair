@@ -1,7 +1,7 @@
 import SwiftUI
 import ClairCore
 
-public struct SearchView: View {
+struct SearchView: View {
     @Environment(PlayerEngine.self) private var engine
     @Environment(AppSettings.self) private var settings
 
@@ -15,17 +15,11 @@ public struct SearchView: View {
     @State private var errorMessage: String?
     @State private var searchTask: Task<Void, Never>?
 
-    public init() {}
-
     private var filteredItems: [SearchItem] {
-        guard settings.hideShorts else { return items }
-        return items.filter { item in
-            if case .video(let v) = item { return !v.isShort }
-            return true
-        }
+        settings.hideShorts ? items.filter { $0.video?.isShort != true } : items
     }
 
-    public var body: some View {
+    var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 if hasSearched || !items.isEmpty || isLoading {
@@ -67,12 +61,9 @@ public struct SearchView: View {
                                     switch item {
                                     case .video(let video):
                                         VideoRowCard(video: video, showsWatchProgress: true)
-                                            .onTapGesture {
-                                                engine.play(video: video, expand: true)
-                                            }
                                     case .channel(let channel):
                                         NavigationLink {
-                                            ChannelDetailView(channelId: channel.id, fallbackChannel: channel)
+                                            ChannelDetailView(channel: channel)
                                         } label: {
                                             ChannelRowCard(channel: channel)
                                         }
@@ -145,7 +136,7 @@ public struct SearchView: View {
                     HStack {
                         Text("Recent Searches")
                         Spacer()
-                        Button("Clear") { settings.clearRecentSearches() }
+                        Button("Clear") { settings.recentSearches = [] }
                             .font(.caption)
                     }
                 }
@@ -200,11 +191,7 @@ struct ChannelRowCard: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            CachedAsyncImage(url: channel.avatarURL, targetPixelSize: 162) {
-                Circle().fill(.secondary.opacity(0.25))
-            }
-            .frame(width: 54, height: 54)
-            .clipShape(Circle())
+            AvatarImage(url: channel.avatarURL, size: 54)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(channel.name)

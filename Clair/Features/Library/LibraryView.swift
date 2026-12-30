@@ -3,7 +3,7 @@ import SwiftData
 import UniformTypeIdentifiers
 import ClairCore
 
-public struct LibraryView: View {
+struct LibraryView: View {
     @Environment(PlayerEngine.self) private var engine
     @Environment(\.modelContext) private var modelContext
 
@@ -13,7 +13,6 @@ public struct LibraryView: View {
     @Query(sort: \SubscribedChannel.name) private var subscriptions: [SubscribedChannel]
 
     @State private var showImporter = false
-    @State private var importAlertMessage: String?
     @State private var showNewPlaylistAlert = false
     @State private var newPlaylistName = ""
 
@@ -23,9 +22,7 @@ public struct LibraryView: View {
         return descriptor
     }
 
-    public init() {}
-
-    public var body: some View {
+    var body: some View {
         NavigationStack {
             List {
                 // Watch History Carousel
@@ -39,28 +36,12 @@ public struct LibraryView: View {
                             HStack(spacing: 12) {
                                 ForEach(history) { entry in
                                     Button {
-                                        engine.play(video: entry.videoSummary, expand: true)
+                                        engine.play(video: entry.videoSummary)
                                     } label: {
                                         VStack(alignment: .leading, spacing: 5) {
-                                            ZStack(alignment: .bottom) {
-                                                CachedAsyncImage(url: entry.thumbnailURL, targetPixelSize: 468) {
-                                                    Color.secondary.opacity(0.2)
-                                                }
-                                                .frame(width: 156, height: 88)
-                                                .clipped()
-
-                                                if entry.progress > 0.02 {
-                                                    ZStack(alignment: .leading) {
-                                                        Rectangle().fill(.black.opacity(0.45))
-                                                        Rectangle()
-                                                            .fill(.red)
-                                                            .scaleEffect(x: min(1, max(0, entry.progress)), y: 1, anchor: .leading)
-                                                    }
-                                                    .frame(height: 3)
-                                                }
+                                            Thumbnail(url: entry.thumbnailURL, width: 156, height: 88) {
+                                                ProgressStrip(progress: entry.progress)
                                             }
-                                            .frame(width: 156, height: 88)
-                                            .clipShape(RoundedRectangle(cornerRadius: 8))
 
                                             Text(entry.title)
                                                 .font(.caption.weight(.semibold))
@@ -98,14 +79,10 @@ public struct LibraryView: View {
                     NavigationLink {
                         DownloadsListView()
                     } label: {
-                        HStack {
-                            Label("Offline Downloads", systemImage: "arrow.down.circle.fill")
-                            Spacer()
-                            let totalBytes = DownloadManager.totalStorageBytes(for: downloadedItems)
-                            Text("\(downloadedItems.count) • \(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                        CountedLabel(
+                            title: "Offline Downloads", systemImage: "arrow.down.circle.fill",
+                            count: "\(downloadedItems.count) • \(DownloadManager.formattedStorage(for: downloadedItems))"
+                        )
                     }
                 }
 
@@ -115,34 +92,22 @@ public struct LibraryView: View {
                         NavigationLink {
                             PlaylistDetailView(playlist: playlist)
                         } label: {
-                            HStack {
-                                Label(playlist.name, systemImage: playlist.isSystemWatchLater ? "clock.fill" : "music.note.list")
-                                Spacer()
-                                Text("\(playlist.items.count)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
+                            CountedLabel(
+                                title: playlist.name, systemImage: playlist.isSystemWatchLater ? "clock.fill" : "music.note.list",
+                                count: "\(playlist.items.count)"
+                            )
                         }
                     }
                     .onDelete { offsets in
-                        for idx in offsets {
-                            let pl = playlists[idx]
-                            if !pl.isSystemWatchLater {
-                                modelContext.delete(pl)
-                            }
-                        }
+                        offsets.map { playlists[$0] }.filter { !$0.isSystemWatchLater }.forEach(modelContext.delete)
                         try? modelContext.save()
                     }
                 } header: {
                     HStack {
                         Text("Playlists")
                         Spacer()
-                        Button {
-                            showNewPlaylistAlert = true
-                        } label: {
-                            Label("New", systemImage: "plus")
-                                .font(.caption)
-                        }
+                        Button("New", systemImage: "plus") { showNewPlaylistAlert = true }
+                            .font(.caption)
                     }
                 }
 
@@ -151,41 +116,17 @@ public struct LibraryView: View {
                     NavigationLink {
                         SubscriptionsListView(onImportTap: { showImporter = true })
                     } label: {
-                        HStack {
-                            Label("Subscribed Channels", systemImage: "person.2.fill")
-                            Spacer()
-                            Text("\(subscriptions.count)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                        CountedLabel(title: "Subscribed Channels", systemImage: "person.2.fill", count: "\(subscriptions.count)")
                     }
 
-                    Button {
-                        showImporter = true
-                    } label: {
-                        Label("Import Subscriptions (Takeout CSV / OPML)", systemImage: "square.and.arrow.down")
-                    }
+                    Button("Import Subscriptions (Takeout CSV / OPML)", systemImage: "square.and.arrow.down") { showImporter = true }
                 } header: {
                     Text("Subscriptions")
                 }
             }
             .navigationTitle("Library")
             .playerChannelDestination()
-            .fileImporter(
-                isPresented: $showImporter,
-                allowedContentTypes: [.commaSeparatedText, .xml, .plainText],
-                allowsMultipleSelection: false
-            ) { result in
-                handleImport(result)
-            }
-            .alert("Import Complete", isPresented: Binding(
-                get: { importAlertMessage != nil },
-                set: { if !$0 { importAlertMessage = nil } }
-            )) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(importAlertMessage ?? "")
-            }
+            .subscriptionImporter(isPresented: $showImporter)
             .alert("New Playlist", isPresented: $showNewPlaylistAlert) {
                 TextField("Playlist name", text: $newPlaylistName)
                 Button("Cancel", role: .cancel) { newPlaylistName = "" }
@@ -201,34 +142,138 @@ public struct LibraryView: View {
         }
     }
 
-    private func handleImport(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            guard let url = urls.first else { return }
-            let existingIDs = Set(subscriptions.map(\.channelId))
-            Task {
-                let parsed: [ImportedChannel]? = await Task.detached(priority: .userInitiated) {
-                    let accessed = url.startAccessingSecurityScopedResource()
-                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                    guard let data = try? Data(contentsOf: url) else { return nil }
-                    return TakeoutImporter.parse(data: data)
-                }.value
+}
 
-                guard let imported = parsed else {
-                    importAlertMessage = "Could not read the selected file."
-                    return
+/// A row of the library with a count on the right.
+private struct CountedLabel: View {
+    let title: String
+    let systemImage: String
+    let count: String
+
+    var body: some View {
+        HStack {
+            Label(title, systemImage: systemImage)
+            Spacer()
+            Text(count)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct Thumbnail<Overlay: View>: View {
+    let url: URL?
+    let width: CGFloat
+    let height: CGFloat
+    @ViewBuilder let overlay: Overlay
+
+    var body: some View {
+        CachedAsyncImage(url: url, targetPixelSize: width * 3) { Color.secondary.opacity(0.2) }
+            .frame(width: width, height: height)
+            .overlay(alignment: .bottom) { overlay }
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+extension Thumbnail where Overlay == EmptyView {
+    init(url: URL?, width: CGFloat, height: CGFloat) {
+        self.init(url: url, width: width, height: height) {}
+    }
+}
+
+/// An image with a title and a line of details, for the lists of videos and channels.
+private struct MediaRow<Leading: View>: View {
+    let title: String
+    let subtitle: String?
+    @ViewBuilder let leading: Leading
+
+    var body: some View {
+        HStack(spacing: 12) {
+            leading
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+                    .foregroundStyle(.primary)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                var addedCount = 0
-                for ch in imported where !existingIDs.contains(ch.id) {
-                    modelContext.insert(SubscribedChannel(channelId: ch.id, name: ch.name))
-                    addedCount += 1
-                }
-                try? modelContext.save()
-                let skipped = imported.count - addedCount
-                importAlertMessage = "Imported \(addedCount) channel\(addedCount == 1 ? "" : "s") (\(skipped) already subscribed)."
             }
-        case .failure(let error):
-            importAlertMessage = "Import failed: \(error.localizedDescription)"
+        }
+    }
+}
+
+/// Picks a Takeout CSV or OPML file, adds its channels, then tells how many were new.
+private struct SubscriptionImporter: ViewModifier {
+    @Binding var isPresented: Bool
+    @Environment(\.modelContext) private var modelContext
+    @State private var message: String?
+
+    func body(content: Content) -> some View {
+        content
+            .fileImporter(isPresented: $isPresented, allowedContentTypes: [.commaSeparatedText, .xml, .plainText]) { result in
+                switch result {
+                case .success(let url): Task { message = await importChannels(from: url) }
+                case .failure(let error): message = "Import failed: \(error.localizedDescription)"
+                }
+            }
+            .messageAlert("Import Subscriptions", message: $message)
+    }
+
+    private func importChannels(from url: URL) async -> String {
+        let parsed = await Task.detached(priority: .userInitiated) { () -> [ImportedChannel]? in
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            return (try? Data(contentsOf: url)).map(TakeoutImporter.parse)
+        }.value
+        guard let parsed else { return "Could not read the selected file." }
+
+        let subscriptions = (try? modelContext.fetch(FetchDescriptor<SubscribedChannel>())) ?? []
+        let existing = Set(subscriptions.map(\.channelId))
+        let added = parsed.filter { !existing.contains($0.id) }
+        added.forEach { modelContext.insert(SubscribedChannel(channelId: $0.id, name: $0.name)) }
+        try? modelContext.save()
+        return "Imported \(added.count) channel\(added.count == 1 ? "" : "s") (\(parsed.count - added.count) already subscribed)."
+    }
+}
+
+private struct ClearHistoryDialog: ViewModifier {
+    @Binding var isPresented: Bool
+    let onCleared: () -> Void
+    @Environment(\.modelContext) private var modelContext
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog("Clear your watch history?", isPresented: $isPresented, titleVisibility: .visible) {
+            Button("Clear Watch History", role: .destructive) {
+                // One by one: the player checks whether its own entry was deleted.
+                let entries = (try? modelContext.fetch(FetchDescriptor<WatchHistoryEntry>())) ?? []
+                entries.forEach(modelContext.delete)
+                try? modelContext.save()
+                onCleared()
+            }
+        } message: {
+            Text("If sync is on, it is cleared on your other devices too.")
+        }
+    }
+}
+
+extension View {
+    func subscriptionImporter(isPresented: Binding<Bool>) -> some View {
+        modifier(SubscriptionImporter(isPresented: isPresented))
+    }
+
+    func clearHistoryDialog(isPresented: Binding<Bool>, onCleared: @escaping () -> Void = {}) -> some View {
+        modifier(ClearHistoryDialog(isPresented: isPresented, onCleared: onCleared))
+    }
+
+    /// Shows `message` until it is dismissed.
+    func messageAlert(_ title: String, message: Binding<String?>) -> some View {
+        alert(title, isPresented: Binding(get: { message.wrappedValue != nil }, set: { if !$0 { message.wrappedValue = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(message.wrappedValue ?? "")
         }
     }
 }
@@ -243,14 +288,10 @@ struct WatchHistoryListView: View {
         List {
             ForEach(history) { entry in
                 Button {
-                    engine.play(video: entry.videoSummary, expand: true)
+                    engine.play(video: entry.videoSummary)
                 } label: {
                     HStack(spacing: 12) {
-                        CachedAsyncImage(url: entry.thumbnailURL, targetPixelSize: 336) {
-                            Color.secondary.opacity(0.2)
-                        }
-                        .frame(width: 112, height: 63)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        Thumbnail(url: entry.thumbnailURL, width: 112, height: 63)
 
                         VStack(alignment: .leading, spacing: 4) {
                             Text(entry.title)
@@ -267,7 +308,7 @@ struct WatchHistoryListView: View {
                 }
             }
             .onDelete { offsets in
-                for idx in offsets { modelContext.delete(history[idx]) }
+                offsets.map { history[$0] }.forEach(modelContext.delete)
                 try? modelContext.save()
             }
         }
@@ -277,14 +318,7 @@ struct WatchHistoryListView: View {
             if !history.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Clear", role: .destructive) { confirmClear = true }
-                        .confirmationDialog("Clear your watch history?", isPresented: $confirmClear, titleVisibility: .visible) {
-                            Button("Clear Watch History", role: .destructive) {
-                                for entry in history { modelContext.delete(entry) }
-                                try? modelContext.save()
-                            }
-                        } message: {
-                            Text("If sync is on, it is cleared on your other devices too.")
-                        }
+                        .clearHistoryDialog(isPresented: $confirmClear)
                 }
             }
         }
@@ -383,28 +417,14 @@ struct DownloadsListView: View {
                     )
                 } else {
                     ForEach(items) { item in
-                        Button {
-                            engine.playOffline(item: item, expand: true)
-                        } label: {
-                            HStack(spacing: 12) {
+                        Button { engine.playOffline(item: item) } label: {
+                            MediaRow(title: item.title, subtitle: "\(item.channelName) • \(item.qualityLabel) • \(item.formattedSize)") {
                                 DownloadThumbnail(item: item)
-
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(item.title)
-                                        .font(.subheadline.weight(.semibold))
-                                        .lineLimit(2)
-                                        .foregroundStyle(.primary)
-                                    Text("\(item.channelName) • \(item.qualityLabel) • \(item.formattedSize)")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
                             }
                         }
                     }
                     .onDelete { offsets in
-                        for idx in offsets {
-                            downloads.deleteDownload(items[idx], in: modelContext)
-                        }
+                        downloads.deleteAllDownloads(offsets.map { items[$0] }, in: modelContext)
                     }
                 }
             }
@@ -455,35 +475,16 @@ struct PlaylistDetailView: View {
                 ContentUnavailableView("Empty Playlist", systemImage: "music.note.list", description: Text("Save videos from the player to add them here."))
             } else {
                 ForEach(sorted) { item in
-                    Button {
-                        engine.play(video: item.videoSummary, expand: true)
-                    } label: {
-                        HStack(spacing: 12) {
-                            CachedAsyncImage(url: item.videoSummary.bestThumbnailURL, targetPixelSize: 288) {
-                                Color.secondary.opacity(0.2)
-                            }
-                            .frame(width: 96, height: 54)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(item.title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(2)
-                                    .foregroundStyle(.primary)
-                                Text(item.channelName)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
+                    Button { engine.play(video: item.videoSummary) } label: {
+                        MediaRow(title: item.title, subtitle: item.channelName) {
+                            Thumbnail(url: item.videoSummary.bestThumbnailURL, width: 96, height: 54)
                         }
                     }
                 }
                 .onDelete { offsets in
-                    let sorted = playlist.sortedItems
-                    for idx in offsets {
-                        let target = sorted[idx]
-                        playlist.items.removeAll { $0.id == target.id }
-                        modelContext.delete(target)
-                    }
+                    let removed = offsets.map { sorted[$0] }
+                    playlist.items.removeAll { removed.contains($0) }
+                    removed.forEach(modelContext.delete)
                     try? modelContext.save()
                 }
             }
@@ -512,32 +513,13 @@ struct SubscriptionsListView: View {
             } else {
                 ForEach(subscriptions) { sub in
                     NavigationLink {
-                        ChannelDetailView(
-                            channelId: sub.channelId,
-                            fallbackChannel: ChannelSummary(id: sub.channelId, name: sub.name, handle: sub.handle, avatarURL: sub.avatarURL)
-                        )
+                        ChannelDetailView(channel: ChannelSummary(id: sub.channelId, name: sub.name, handle: sub.handle, avatarURL: sub.avatarURL))
                     } label: {
-                        HStack(spacing: 12) {
-                            CachedAsyncImage(url: sub.avatarURL, targetPixelSize: 120) {
-                                Circle().fill(.secondary.opacity(0.25))
-                            }
-                            .frame(width: 40, height: 40)
-                            .clipShape(Circle())
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(sub.name)
-                                    .font(.subheadline.weight(.semibold))
-                                if let handle = sub.handle {
-                                    Text(handle)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
+                        MediaRow(title: sub.name, subtitle: sub.handle) { AvatarImage(url: sub.avatarURL, size: 40) }
                     }
                 }
                 .onDelete { offsets in
-                    for idx in offsets { modelContext.delete(subscriptions[idx]) }
+                    offsets.map { subscriptions[$0] }.forEach(modelContext.delete)
                     try? modelContext.save()
                 }
             }

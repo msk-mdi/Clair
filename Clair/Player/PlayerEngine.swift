@@ -9,67 +9,66 @@ import ClairCore
 private let playerLogger = Logger(subsystem: "com.clair.Clair", category: "PlayerEngine")
 
 /// A subtitle track of the current video.
-public struct SubtitleTrack: Identifiable, Equatable, Sendable {
-    public let id: Int
-    public let name: String
-    public let languageTag: String?
+struct SubtitleTrack: Identifiable, Equatable, Sendable {
+    let id: Int
+    let name: String
+    let languageTag: String?
 }
 
-public struct SponsorSkipToast: Identifiable, Equatable {
-    public let id = UUID()
-    public let category: SponsorCategory
-    public let originalTime: Double
+struct SponsorSkipToast: Identifiable, Equatable {
+    let id = UUID()
+    let category: SponsorCategory
+    let originalTime: Double
 }
 
 @MainActor
 @Observable
-public final class PlayerEngine {
-    public let player: AVPlayer = AVPlayer()
-    public let innerTube: InnerTubeClient
-    public let channelRSS: ChannelRSSClient
-    public let sponsorBlock: SponsorBlockClient
-    public let returnDislike: ReturnDislikeClient
+final class PlayerEngine {
+    let player: AVPlayer = AVPlayer()
+    let innerTube = InnerTubeClient(streamSession: YouTubeResourceLoader.streamingSession)
+    let channelRSS = ChannelRSSClient()
+    let sponsorBlock = SponsorBlockClient()
+    let returnDislike = ReturnDislikeClient()
 
     // Playback state
-    public var currentVideo: VideoDetails?
-    public var currentStreams: PlaybackStreams?
-    public var currentChapter: VideoChapter?
-    public var isPlaying: Bool = false
-    public var isLoading: Bool = false
+    var currentVideo: VideoDetails?
+    var currentStreams: PlaybackStreams?
+    var currentChapter: VideoChapter?
+    var isPlaying = false
+    var isLoading = false
     /// True while playback is wanted but AVPlayer is still waiting for data.
-    public var isBuffering: Bool = false
+    var isBuffering = false
     /// True while `/next` (related videos, chapters, comments token) is still on its way for `currentVideo`.
-    public var isLoadingNext: Bool = false
-    public var isPlayingOffline: Bool = false
-    public var errorMessage: String?
-    public var currentTime: Double = 0
-    public var duration: Double = 0
-    public var bufferedTime: Double = 0
+    var isLoadingNext = false
+    var isPlayingOffline = false
+    var errorMessage: String?
+    var currentTime = 0.0
+    var duration = 0.0
+    var bufferedTime = 0.0
 
     // Player presentation state
-    public var isPlayerExpanded: Bool = false
-    public var isFullscreen: Bool = false
-    public var isPiPActive: Bool = false
-    public var activeQuality: VideoQualityPreference = .auto
-    public var playbackSpeed: Float = 1.0
+    var isPlayerExpanded = false
+    var isFullscreen = false
+    var isPiPActive = false
+    var activeQuality: VideoQualityPreference = .auto
+    var playbackSpeed: Float = 1.0
     /// Subtitles the current stream or download comes with (HLS only).
-    public private(set) var subtitleTracks: [SubtitleTrack] = []
-    public private(set) var selectedSubtitle: SubtitleTrack?
+    private(set) var subtitleTracks: [SubtitleTrack] = []
+    private(set) var selectedSubtitle: SubtitleTrack?
 
     // SponsorBlock & RYD state
-    public var sponsorSegments: [SponsorSegment] = []
-    public var activeSkipToast: SponsorSkipToast?
-    public var manualSkipSegment: SponsorSegment?
-    public var dislikeInfo: DislikeInfo?
+    var sponsorSegments: [SponsorSegment] = []
+    var activeSkipToast: SponsorSkipToast?
+    var manualSkipSegment: SponsorSegment?
+    var dislikeInfo: DislikeInfo?
 
     // Internal references
-    public var settings: AppSettings?
-    public var modelContext: ModelContext?
+    var settings: AppSettings?
+    var modelContext: ModelContext?
 
     private var timeObserver: Any?
     private var statusObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?
-    private var failedToEndObserver: NSObjectProtocol?
     private var stallMonitorTask: Task<Void, Never>?
     /// The user's intent, as opposed to `isPlaying`, which follows what AVPlayer is doing.
     private var wantsToPlay = false
@@ -100,89 +99,69 @@ public final class PlayerEngine {
     private var pauseSaveTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
     private var artworkImage: UIImage?
-    private var playbackEndObserver: NSObjectProtocol?
-    private var systemObservers: [NSObjectProtocol] = []
     /// When AVPlayer last paused without `pause()` being called, e.g. because a phone call came in.
     private var systemPausedAt: Date?
     private var resumesAfterInterruption = false
     private var keepsPlayingInBackground = true
 
-    public init(
-        innerTube: InnerTubeClient = InnerTubeClient(streamSession: YouTubeResourceLoader.streamingSession),
-        channelRSS: ChannelRSSClient = ChannelRSSClient(),
-        sponsorBlock: SponsorBlockClient = SponsorBlockClient(),
-        returnDislike: ReturnDislikeClient = ReturnDislikeClient()
-    ) {
-        self.innerTube = innerTube
-        self.channelRSS = channelRSS
-        self.sponsorBlock = sponsorBlock
-        self.returnDislike = returnDislike
+    init() {
         configureAudioSession()
         configureRemoteCommands()
         installTimeObserver()
-        installPlaybackEndObserver()
         installTimeControlObserver()
-        installFailedToEndObserver()
         installSystemObservers()
         // Keep the stream's default audio and no subtitles: iOS would otherwise pick HLS tracks by device language.
         player.appliesMediaSelectionCriteriaAutomatically = false
     }
 
     private func updateCurrentChapter(at time: Double) {
-        let next: VideoChapter?
-        if let chapters = currentVideo?.chapters, !chapters.isEmpty {
-            next = chapters.last { $0.startSeconds <= time + 0.5 } ?? chapters.first
-        } else {
-            next = nil
-        }
+        let chapters = currentVideo?.chapters ?? []
+        let next = chapters.last { $0.startSeconds <= time + 0.5 } ?? chapters.first
         if currentChapter?.id != next?.id {
             currentChapter = next
         }
     }
 
-    public func play(video summary: VideoSummary, expand: Bool = true) {
-        if expand {
-            isPlayerExpanded = true
-        }
+    func play(video summary: VideoSummary) {
+        isPlayerExpanded = true
         load(videoId: summary.id, fallbackSummary: summary)
     }
 
-    public func playOffline(item: DownloadedItem, expand: Bool = true) {
-        if expand {
-            isPlayerExpanded = true
-        }
+    /// Persists the outgoing video, then stops it: otherwise its playhead keeps ticking while the new
+    /// video loads and gets saved as the new video's watch history (wrong resume position).
+    private func unloadCurrentVideo() {
         loadTask?.cancel()
         saveWatchHistory(force: true)
         cancelPendingPlaybackSetup()
         player.replaceCurrentItem(with: nil)
         resetTransientState()
+    }
+
+    func playOffline(item: DownloadedItem, expand: Bool = true) {
+        if expand { isPlayerExpanded = true }
+        unloadCurrentVideo()
         isPlayingOffline = true
         activeQuality = item.mediaKind == .audio ? .audioOnly : .auto
         let details = item.details
         show(details)
         duration = Double(item.durationSeconds)
-        if let thumbData = item.thumbnailData {
-            artworkImage = UIImage(data: thumbData)
-        }
+        artworkImage = item.thumbnailData.flatMap(UIImage.init(data:))
 
-        guard let localURL = item.localFileURL, FileManager.default.fileExists(atPath: localURL.path) else {
+        guard FileManager.default.fileExists(atPath: item.localFileURL.path) else {
             errorMessage = "The downloaded file is missing."
             return
         }
-        let playerItem = AVPlayerItem(url: localURL)
+        let playerItem = AVPlayerItem(url: item.localFileURL)
         playerItem.audioTimePitchAlgorithm = .timeDomain
         observePlayerItemStatus(playerItem, generation: playbackGeneration, isLastCandidate: true, onFailure: {})
         player.replaceCurrentItem(with: playerItem)
-        let speed = settings?.defaultPlaybackSpeed ?? 1.0
-        playbackSpeed = speed
-        player.defaultRate = speed
+        playbackSpeed = settings?.defaultPlaybackSpeed ?? 1.0
         if let time = historyResumeTime(videoId: item.videoId) {
             pendingSeekTime = time
             seek(to: time)
         }
         canSaveProgress = true
         play()
-        updateNowPlayingInfo()
         refreshDetails(details, of: item)
     }
 
@@ -218,27 +197,20 @@ public final class PlayerEngine {
         }
     }
 
-    public var offlineDetailsFetcher: OfflineDetailsFetcher {
+    var offlineDetailsFetcher: OfflineDetailsFetcher {
         OfflineDetailsFetcher(innerTube: innerTube, sponsorBlock: sponsorBlock, returnDislike: returnDislike)
     }
 
-    public func load(videoId: String, fallbackSummary: VideoSummary? = nil, autoPlay: Bool = true) {
-        loadTask?.cancel()
-        // Persist the outgoing video, then stop it: otherwise its playhead keeps ticking while the new
-        // video loads and gets saved as the new video's watch history (wrong resume position).
-        saveWatchHistory(force: true)
-        cancelPendingPlaybackSetup()
-        player.replaceCurrentItem(with: nil)
-        resetTransientState()
+    func load(videoId: String, fallbackSummary: VideoSummary? = nil, autoPlay: Bool = true) {
+        unloadCurrentVideo()
         isLoading = true
 
         // Check offline download first. An audio-only one would look like a black screen, so it only plays from Downloads.
-        if let context = modelContext,
-           let downloaded = fetchDownloadedItem(videoId: videoId, in: context),
+        let downloads = FetchDescriptor<DownloadedItem>(predicate: #Predicate { $0.videoId == videoId })
+        if let downloaded = try? modelContext?.fetch(downloads).first,
            downloaded.mediaKind == .video,
-           let localURL = downloaded.localFileURL,
-           FileManager.default.fileExists(atPath: localURL.path) {
-            playOffline(item: downloaded, expand: isPlayerExpanded)
+           FileManager.default.fileExists(atPath: downloaded.localFileURL.path) {
+            playOffline(item: downloaded, expand: false)
             return
         }
 
@@ -257,19 +229,15 @@ public final class PlayerEngine {
         isLoadingNext = true
         loadTask = Task { [weak self] in
             guard let self else { return }
-            let sbEnabled = self.settings?.sponsorBlockEnabled ?? false
-            let sbCategories = self.settings?.enabledSponsorCategories ?? []
-            let rydEnabled = self.settings?.returnYouTubeDislikeEnabled ?? true
-            let innerTubeClient = self.innerTube
 
             // Kick off /next, SponsorBlock, and Return YouTube Dislike immediately alongside /player.
             // Each result is shown as soon as it arrives: a slow server must not hold back the others.
-            async let nextTask: NextMetadata? = try? await innerTubeClient.fetchNext(videoId: videoId)
-            async let segmentsDone: Void = self.loadSegments(videoId: videoId, enabled: sbEnabled, categories: sbCategories)
-            async let votesDone: Void = self.loadVotes(videoId: videoId, enabled: rydEnabled)
+            async let nextTask = try? await self.innerTube.fetchNext(videoId: videoId)
+            async let segmentsDone: Void = self.loadSegments(videoId: videoId)
+            async let votesDone: Void = self.loadVotes(videoId: videoId)
 
             do {
-                let (details, streams) = try await innerTubeClient.fetchPlayer(videoId: videoId)
+                let (details, streams) = try await self.innerTube.fetchPlayer(videoId: videoId)
                 guard !Task.isCancelled else { return }
 
                 self.currentVideo = details
@@ -287,8 +255,7 @@ public final class PlayerEngine {
                 self.isLoading = false
                 self.saveWatchHistory(force: true)
 
-                let artworkURL = details.thumbnailURL ?? details.summary.bestThumbnailURL
-                async let artworkDone: Void = self.loadArtwork(url: artworkURL)
+                async let artworkDone: Void = self.loadArtwork(url: details.summary.bestThumbnailURL)
 
                 let nextMeta = await nextTask
                 guard !Task.isCancelled else { return }
@@ -308,37 +275,34 @@ public final class PlayerEngine {
         }
     }
 
-    private func loadSegments(videoId: String, enabled: Bool, categories: [SponsorCategory]) async {
-        guard enabled else { return }
-        let segments = await sponsorBlock.fetchSegments(videoId: videoId, categories: categories)
-        guard !Task.isCancelled else { return }
-        sponsorSegments = segments
+    private func loadSegments(videoId: String) async {
+        guard let categories = settings?.enabledSponsorCategories, !categories.isEmpty else { return }
+        let segments = await sponsorBlock.loadSegments(videoId: videoId, categories: categories) ?? []
+        if !Task.isCancelled { sponsorSegments = segments }
     }
 
-    private func loadVotes(videoId: String, enabled: Bool) async {
-        guard enabled else { return }
+    private func loadVotes(videoId: String) async {
+        guard settings?.returnYouTubeDislikeEnabled ?? true else { return }
         let votes = await returnDislike.fetchVotes(videoId: videoId)
-        guard !Task.isCancelled else { return }
-        dislikeInfo = votes
+        if !Task.isCancelled { dislikeInfo = votes }
     }
 
     private func loadArtwork(url: URL?) async {
-        let image = await fetchArtwork(url: url)
+        guard let url else { return }
+        let image = await ImageCache.shared.image(for: url, targetPixelSize: 640)
         guard !Task.isCancelled else { return }
         artworkImage = image
         updateNowPlayingInfo()
     }
 
-    public func selectQuality(_ quality: VideoQualityPreference) {
+    func selectQuality(_ quality: VideoQualityPreference) {
         guard activeQuality != quality, let streams = currentStreams else { return }
-        let savedTime = currentTime
-        let wasPlaying = isPlaying
         activeQuality = quality
-        startPlayback(streams: streams, quality: quality, seekTo: savedTime, autoPlay: wasPlaying)
+        startPlayback(streams: streams, quality: quality, seekTo: currentTime, autoPlay: isPlaying)
     }
 
     /// nil turns subtitles off.
-    public func selectSubtitle(_ track: SubtitleTrack?) {
+    func selectSubtitle(_ track: SubtitleTrack?) {
         guard let subtitleGroup, let item = player.currentItem else { return }
         item.select(track.map { subtitleOptions[$0.id] }, in: subtitleGroup)
         selectedSubtitle = track
@@ -368,7 +332,7 @@ public final class PlayerEngine {
         }
     }
 
-    public func setPlaybackSpeed(_ speed: Float) {
+    func setPlaybackSpeed(_ speed: Float) {
         playbackSpeed = speed
         player.defaultRate = speed
         if isPlaying {
@@ -377,7 +341,7 @@ public final class PlayerEngine {
         updateNowPlayingInfo()
     }
 
-    public func play() {
+    func play() {
         // First, so the button changes at once.
         wantsToPlay = true
         isPlaying = true
@@ -395,7 +359,7 @@ public final class PlayerEngine {
         updateNowPlayingInfo()
     }
 
-    public func pause() {
+    func pause() {
         wantsToPlay = false
         resumesAfterInterruption = false
         isPlaying = false
@@ -411,7 +375,7 @@ public final class PlayerEngine {
         }
     }
 
-    public func togglePlayPause() {
+    func togglePlayPause() {
         if errorMessage != nil, !isPlayingOffline, let videoId = currentVideo?.id {
             // The current item is dead: playing it again would do nothing.
             load(videoId: videoId)
@@ -422,34 +386,37 @@ public final class PlayerEngine {
         }
     }
 
-    public func seek(to seconds: Double) {
+    func seek(to seconds: Double) {
         let clamped = max(0, duration > 0 ? min(seconds, duration) : seconds)
         if pendingSeekTime != nil || player.currentItem?.status != .readyToPlay { pendingSeekTime = clamped }
-        let cmTime = CMTime(seconds: clamped, preferredTimescale: 600)
-        player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
+        seekPlayer(to: clamped)
         currentTime = clamped
         updateCurrentChapter(at: clamped)
         updateNowPlayingInfo()
     }
 
-    public func skip(by delta: Double) {
+    private func seekPlayer(to seconds: Double) {
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func skip(by delta: Double) {
         seek(to: currentTime + delta)
     }
 
-    public func undoSponsorSkip() {
+    func undoSponsorSkip() {
         guard let toast = activeSkipToast else { return }
         activeSkipToast = nil
         seek(to: toast.originalTime)
     }
 
-    public func performManualSponsorSkip() {
+    func performManualSponsorSkip() {
         guard let segment = manualSkipSegment else { return }
         skippedSegmentIDs.insert(segment.uuid)
         manualSkipSegment = nil
         seek(to: segment.endTime)
     }
 
-    public func stopAndClear() {
+    func stopAndClear() {
         loadTask?.cancel()
         cancelPendingPlaybackSetup()
         saveWatchHistory(force: true)
@@ -585,21 +552,15 @@ public final class PlayerEngine {
         let install: (AVPlayerItem) -> Void = { [weak self] item in
             guard let self, self.playbackGeneration == generation else { return }
             item.audioTimePitchAlgorithm = .timeDomain
-            if case .hls = candidate, quality != .auto, quality != .audioOnly {
+            if case .hls = candidate, let height = quality.maxHeight {
                 // A square box: vertical videos count their quality on the width.
-                if let height = quality.maxHeight {
-                    let longSide = CGFloat(height) * 16 / 9
-                    item.preferredMaximumResolution = CGSize(width: longSide, height: longSide)
-                }
+                let longSide = CGFloat(height) * 16 / 9
+                item.preferredMaximumResolution = CGSize(width: longSide, height: longSide)
             }
             self.observePlayerItemStatus(item, generation: generation, isLastCandidate: candidateIndex + 1 >= candidates.count, onFailure: tryNext)
             self.player.replaceCurrentItem(with: item)
-            if let target = self.pendingSeekTime {
-                self.player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-            }
-            if self.wantsToPlay {
-                self.play()
-            }
+            if let target = self.pendingSeekTime { self.seekPlayer(to: target) }
+            if self.wantsToPlay { self.play() }
         }
 
         switch candidate {
@@ -639,11 +600,7 @@ public final class PlayerEngine {
             asset.resourceLoader.setDelegate(loader, queue: resourceLoaderQueue)
             return asset
         }
-        var options: [String: Any] = [:]
-        if let userAgent, !userAgent.isEmpty {
-            options[AVURLAssetHTTPUserAgentKey] = userAgent
-        }
-        return AVURLAsset(url: url, options: options.isEmpty ? nil : options)
+        return AVURLAsset(url: url, options: userAgent.map { [AVURLAssetHTTPUserAgentKey: $0] })
     }
 
     private static func makeMergedComposition(video: AVURLAsset, audio: AVURLAsset) async throws -> AVMutableComposition {
@@ -716,18 +673,13 @@ public final class PlayerEngine {
     /// Seeks again now that the item is ready (a completion handler isn't allowed before), then trusts its clock.
     private func finishPendingSeek(generation: Int) {
         guard let target = pendingSeekTime else { return }
-        player.seek(
-            to: CMTime(seconds: target, preferredTimescale: 600),
-            toleranceBefore: .zero,
-            toleranceAfter: .zero
-        ) { [weak self] finished in
+        let time = CMTime(seconds: target, preferredTimescale: 600)
+        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.playbackGeneration == generation else { return }
-                if finished && self.pendingSeekTime == target {
-                    self.pendingSeekTime = nil
-                } else if let latest = self.pendingSeekTime, latest != target {
+                if let latest = self.pendingSeekTime, latest != target {
                     self.finishPendingSeek(generation: generation)
-                } else if !finished {
+                } else {
                     self.pendingSeekTime = nil
                 }
             }
@@ -858,22 +810,6 @@ public final class PlayerEngine {
         }
     }
 
-    private func installFailedToEndObserver() {
-        failedToEndObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemFailedToPlayToEndTime,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            let item = note.object as? AVPlayerItem
-            let reason = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
-            Task { @MainActor [weak self] in
-                guard let self, let item, item === self.player.currentItem else { return }
-                self.wantsToPlay = true
-                self.recoverPlayback(reason: reason ?? "The video stopped loading.")
-            }
-        }
-    }
-
     private func configureAudioSession() {
         DispatchQueue.global(qos: .userInitiated).async {
             let session = AVAudioSession.sharedInstance()
@@ -888,77 +824,81 @@ public final class PlayerEngine {
         }
     }
 
-    public func setKeepsPlayingInBackground(_ enabled: Bool) {
+    func setKeepsPlayingInBackground(_ enabled: Bool) {
         keepsPlayingInBackground = enabled
         // `.pauses` would also be a risk for Picture in Picture; `.automatic` pauses video without it.
         player.audiovisualBackgroundPlaybackPolicy = enabled ? .continuesIfPossible : .automatic
     }
 
+    /// `extract` reads what is needed from the notification before moving to the main actor.
+    private func observe<Info: Sendable>(
+        _ name: Notification.Name,
+        extract: @escaping @Sendable (Notification) -> Info,
+        handler: @escaping @MainActor @Sendable (PlayerEngine, Info) -> Void
+    ) {
+        _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+            let info = extract(note)
+            Task { @MainActor [weak self] in
+                if let self { handler(self, info) }
+            }
+        }
+    }
+
     private func installSystemObservers() {
-        let center = NotificationCenter.default
-        systemObservers.append(center.addObserver(
-            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
-        ) { [weak self] note in
-            let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
-                .flatMap(AVAudioSession.InterruptionType.init(rawValue:))
-            let options = AVAudioSession.InterruptionOptions(
-                rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-            )
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if type == .began {
-                    // AVPlayer may have reported its pause just before this notification.
-                    let justPaused = self.systemPausedAt.map { Date().timeIntervalSince($0) < 2 } ?? false
-                    self.resumesAfterInterruption = self.wantsToPlay || justPaused
-                } else if type == .ended, self.resumesAfterInterruption {
-                    self.resumesAfterInterruption = false
-                    if options.contains(.shouldResume), self.player.currentItem != nil { self.play() }
-                }
+        observe(.AVPlayerItemDidPlayToEndTime, extract: { $0.object as? AVPlayerItem }) { engine, item in
+            guard let item, item === engine.player.currentItem else { return }
+            engine.wantsToPlay = false
+            engine.isPlaying = false
+            engine.saveWatchHistory(force: true)
+        }
+        observe(.AVPlayerItemFailedToPlayToEndTime, extract: { note in
+            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            return (note.object as? AVPlayerItem, error?.localizedDescription)
+        }) { engine, info in
+            guard let item = info.0, item === engine.player.currentItem else { return }
+            engine.wantsToPlay = true
+            engine.recoverPlayback(reason: info.1 ?? "The video stopped loading.")
+        }
+        observe(AVAudioSession.interruptionNotification, extract: { note in
+            let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+            return (type.flatMap(AVAudioSession.InterruptionType.init), AVAudioSession.InterruptionOptions(rawValue: options ?? 0))
+        }) { engine, info in
+            let (type, options) = info
+            if type == .began {
+                // AVPlayer may have reported its pause just before this notification.
+                let justPaused = engine.systemPausedAt.map { Date().timeIntervalSince($0) < 2 } ?? false
+                engine.resumesAfterInterruption = engine.wantsToPlay || justPaused
+            } else if type == .ended, engine.resumesAfterInterruption {
+                engine.resumesAfterInterruption = false
+                if options.contains(.shouldResume), engine.player.currentItem != nil { engine.play() }
             }
-        })
-        systemObservers.append(center.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                // `pause()` may still be waiting to save, and iOS is about to suspend the app.
-                self.saveWatchHistory(force: true)
-                // iOS pauses videos by itself, but not files or streams with sound only.
-                guard !self.keepsPlayingInBackground, self.activeQuality == .audioOnly, self.isPlaying else { return }
-                self.pause()
-            }
-        })
+        }
+        observe(UIApplication.didEnterBackgroundNotification, extract: { _ in }) { engine, _ in
+            // `pause()` may still be waiting to save, and iOS is about to suspend the app.
+            engine.saveWatchHistory(force: true)
+            // iOS pauses videos by itself, but not files or streams with sound only.
+            guard !engine.keepsPlayingInBackground, engine.activeQuality == .audioOnly, engine.isPlaying else { return }
+            engine.pause()
+        }
     }
 
     private func configureRemoteCommands() {
+        func handle(_ command: MPRemoteCommand, _ action: @escaping @MainActor @Sendable (PlayerEngine) -> Void) {
+            command.isEnabled = true
+            command.addTarget { [weak self] _ in
+                Task { @MainActor in self.map(action) }
+                return .success
+            }
+        }
         let center = MPRemoteCommandCenter.shared()
-        center.playCommand.isEnabled = true
-        center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.play() }
-            return .success
-        }
-        center.pauseCommand.isEnabled = true
-        center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.pause() }
-            return .success
-        }
-        center.togglePlayPauseCommand.isEnabled = true
-        center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.togglePlayPause() }
-            return .success
-        }
-        center.skipForwardCommand.isEnabled = true
         center.skipForwardCommand.preferredIntervals = [15]
-        center.skipForwardCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.skip(by: 15) }
-            return .success
-        }
-        center.skipBackwardCommand.isEnabled = true
         center.skipBackwardCommand.preferredIntervals = [15]
-        center.skipBackwardCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.skip(by: -15) }
-            return .success
-        }
+        handle(center.playCommand) { $0.play() }
+        handle(center.pauseCommand) { $0.pause() }
+        handle(center.togglePlayPauseCommand) { $0.togglePlayPause() }
+        handle(center.skipForwardCommand) { $0.skip(by: 15) }
+        handle(center.skipBackwardCommand) { $0.skip(by: -15) }
         center.changePlaybackPositionCommand.isEnabled = true
         center.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
@@ -1004,48 +944,23 @@ public final class PlayerEngine {
         }
     }
 
-    private func installPlaybackEndObserver() {
-        playbackEndObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            let item = note.object as? AVPlayerItem
-            Task { @MainActor [weak self] in
-                guard let self, let item, item === self.player.currentItem else { return }
-                self.wantsToPlay = false
-                self.isPlaying = false
-                self.saveWatchHistory(force: true)
-            }
-        }
-    }
-
     private func evaluateSponsorBlock(at time: Double) {
+        var manual: SponsorSegment?
+        defer { if manualSkipSegment != manual { manualSkipSegment = manual } }
         // Segments can arrive before the video: skipping then would be lost when playback starts.
-        guard player.currentItem != nil, let settings, settings.sponsorBlockEnabled, !sponsorSegments.isEmpty else {
-            if manualSkipSegment != nil { manualSkipSegment = nil }
-            return
-        }
+        guard player.currentItem != nil, let settings, settings.sponsorBlockEnabled,
+              let active = sponsorSegments.first(where: { $0.contains(time) }),
+              !skippedSegmentIDs.contains(active.uuid) else { return }
 
-        if let active = sponsorSegments.first(where: { $0.contains(time) }) {
-            let action = settings.action(for: active.category)
-            switch action {
-            case .autoSkip:
-                if !skippedSegmentIDs.contains(active.uuid) {
-                    skippedSegmentIDs.insert(active.uuid)
-                    let original = time
-                    seek(to: active.endTime)
-                    showSkipToast(category: active.category, originalTime: original)
-                }
-                if manualSkipSegment != nil { manualSkipSegment = nil }
-            case .manualButton:
-                let nextManual = skippedSegmentIDs.contains(active.uuid) ? nil : active
-                if manualSkipSegment != nextManual { manualSkipSegment = nextManual }
-            case .disabled:
-                if manualSkipSegment != nil { manualSkipSegment = nil }
-            }
-        } else {
-            if manualSkipSegment != nil { manualSkipSegment = nil }
+        switch settings.action(for: active.category) {
+        case .autoSkip:
+            skippedSegmentIDs.insert(active.uuid)
+            seek(to: active.endTime)
+            showSkipToast(category: active.category, originalTime: time)
+        case .manualButton:
+            manual = active
+        case .disabled:
+            break
         }
     }
 
@@ -1074,41 +989,28 @@ public final class PlayerEngine {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
-    private func fetchArtwork(url: URL?) async -> UIImage? {
-        guard let url else { return nil }
-        return await ImageCache.shared.image(for: url, targetPixelSize: 640)
-    }
-
     // MARK: - SwiftData Persistence Helpers
 
-    private func fetchDownloadedItem(videoId: String, in context: ModelContext) -> DownloadedItem? {
-        let descriptor = FetchDescriptor<DownloadedItem>(predicate: #Predicate { $0.videoId == videoId })
-        return try? context.fetch(descriptor).first
+    private func historyEntry(videoId: String) -> WatchHistoryEntry? {
+        let descriptor = FetchDescriptor<WatchHistoryEntry>(predicate: #Predicate { $0.videoId == videoId })
+        return try? modelContext?.fetch(descriptor).first
     }
 
     private func historyResumeTime(videoId: String) -> Double? {
-        guard let context = modelContext else { return nil }
-        let descriptor = FetchDescriptor<WatchHistoryEntry>(predicate: #Predicate { $0.videoId == videoId })
-        guard let entry = try? context.fetch(descriptor).first else { return nil }
+        guard let entry = historyEntry(videoId: videoId) else { return nil }
         return (entry.watchedSeconds > 5 && entry.progress < 0.95) ? entry.watchedSeconds : nil
     }
 
     private func saveWatchHistory(force: Bool) {
         guard canSaveProgress, let context = modelContext, let video = currentVideo, !video.id.isEmpty else { return }
         lastHistorySaveTime = currentTime
-        let videoId = video.id
 
-        let existing: WatchHistoryEntry?
         // The cached entry has no context once the user or a sync has deleted it.
-        if let cached = cachedHistoryEntry, cached.modelContext != nil, cached.videoId == videoId {
-            existing = cached
-        } else {
-            let descriptor = FetchDescriptor<WatchHistoryEntry>(predicate: #Predicate { $0.videoId == videoId })
-            existing = try? context.fetch(descriptor).first
-            cachedHistoryEntry = existing
+        if cachedHistoryEntry?.modelContext == nil || cachedHistoryEntry?.videoId != video.id {
+            cachedHistoryEntry = historyEntry(videoId: video.id)
         }
 
-        if let existing {
+        if let existing = cachedHistoryEntry {
             existing.watchedSeconds = currentTime
             // Replaced rather than kept at its highest: older versions saved twice the length of audio-only streams.
             if duration >= 1 { existing.durationSeconds = Int(duration) }
@@ -1119,7 +1021,7 @@ public final class PlayerEngine {
                 title: video.title,
                 channelId: video.channelId,
                 channelName: video.channelName,
-                thumbnailURLString: video.thumbnailURL?.absoluteString ?? video.summary.bestThumbnailURL?.absoluteString,
+                thumbnailURLString: video.summary.bestThumbnailURL?.absoluteString,
                 durationSeconds: max(video.durationSeconds, Int(duration)),
                 watchedSeconds: currentTime,
                 lastWatchedAt: Date()
@@ -1127,8 +1029,6 @@ public final class PlayerEngine {
             context.insert(entry)
             cachedHistoryEntry = entry
         }
-        if force {
-            try? context.save()
-        }
+        if force { try? context.save() }
     }
 }
