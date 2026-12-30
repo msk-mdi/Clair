@@ -26,6 +26,15 @@
       },
       "versions": [
         {
+          "version": "1.5.0",
+          "buildVersion": "11",
+          "date": "2026-12-30T21:17:43Z",
+          "localizedDescription": "- Open channels from videos, sync settings, save chapters and SponsorBlock with downloads, delete downloads from the player\n- Add README",
+          "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.5.0/Clair.ipa",
+          "size": 6420773,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.4.0",
           "buildVersion": "10",
           "date": "2026-12-22T20:07:18Z",
@@ -107,11 +116,11 @@
           "minOSVersion": "17.0"
         }
       ],
-      "version": "1.4.0",
-      "versionDate": "2026-12-22T20:07:18Z",
-      "versionDescription": "- Keep the video visible with comments, add download quality and subtitles, fix long downloads, faster pause button\n- Fix player, download, parser, feed, search, comments and concurrency issues",
-      "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.4.0/Clair.ipa",
-      "size": 6367048
+      "version": "1.5.0",
+      "versionDate": "2026-12-30T21:17:43Z",
+      "versionDescription": "- Open channels from videos, sync settings, save chapters and SponsorBlock with downloads, delete downloads from the player\n- Add README",
+      "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.5.0/Clair.ipa",
+      "size": 6420773
     }
   ],
   "news": []
