@@ -26,6 +26,15 @@
       },
       "versions": [
         {
+          "version": "1.6.0",
+          "buildVersion": "12",
+          "date": "2026-12-31T00:19:18Z",
+          "localizedDescription": "- Move the SponsorBlock skip button next to the full screen button\n- Fix doubled length of videos with separate video and audio streams\n- Reduce the codebase without removing features\n- Speed up loading, history and sync, fix the length of audio-only streams",
+          "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.6.0/Clair.ipa",
+          "size": 6340822,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.5.0",
           "buildVersion": "11",
           "date": "2026-12-30T21:17:43Z",
@@ -116,11 +125,11 @@
           "minOSVersion": "17.0"
         }
       ],
-      "version": "1.5.0",
-      "versionDate": "2026-12-30T21:17:43Z",
-      "versionDescription": "- Open channels from videos, sync settings, save chapters and SponsorBlock with downloads, delete downloads from the player\n- Add README",
-      "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.5.0/Clair.ipa",
-      "size": 6420773
+      "version": "1.6.0",
+      "versionDate": "2026-12-31T00:19:18Z",
+      "versionDescription": "- Move the SponsorBlock skip button next to the full screen button\n- Fix doubled length of videos with separate video and audio streams\n- Reduce the codebase without removing features\n- Speed up loading, history and sync, fix the length of audio-only streams",
+      "downloadURL": "https://github.com/msk-mdi/Clair/releases/download/v1.6.0/Clair.ipa",
+      "size": 6340822
     }
   ],
   "news": []
