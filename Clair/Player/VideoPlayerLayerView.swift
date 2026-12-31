@@ -3,17 +3,17 @@ import AVKit
 import AVFoundation
 
 struct VideoPlayerLayerView: UIViewRepresentable {
-    /// Longest gap between the two taps of a double tap.
-    static let doubleTapWindow: TimeInterval = 0.35
-
     let player: AVPlayer
     let autoStartPiP: Bool
     let keepsPlayingInBackground: Bool
     @Binding var isPiPActive: Bool
     @Binding var pipToggleToken: Int
     var onDoubleTapSeek: @MainActor (Double) -> Void
-    /// Called on the first tap without waiting for a second one, so it also precedes `onDoubleTapSeek`.
+    /// Without `delaysSingleTap`, called on the first tap, so it also precedes `onDoubleTapSeek`.
     var onSingleTap: @MainActor () -> Void
+    /// Waits for a possible second tap before `onSingleTap`, so a double tap doesn't flash the controls.
+    /// Taps in the center, where the play button appears, never wait.
+    var delaysSingleTap: Bool
     /// Zoom the video to fill its view (aspect fill, crops edges) instead of fitting it.
     var fillsView: Bool
     /// Called once per pinch: true when pinching out (zoom in), false when pinching in.
@@ -134,6 +134,7 @@ struct VideoPlayerLayerView: UIViewRepresentable {
         }
 
         @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+            delayedSingleTap?.cancel()
             let isHorizontal = gesture === horizontalPan
             let axis = isHorizontal ? \CGPoint.x : \CGPoint.y
             let handler = isHorizontal ? parent.onHorizontalPan : parent.onVerticalPan
@@ -151,21 +152,22 @@ struct VideoPlayerLayerView: UIViewRepresentable {
             }
         }
 
+        /// Longest gap between the two taps of a double tap.
+        private let doubleTapWindow: TimeInterval = 0.35
+        /// Around the play button, short of the skip buttons beside it.
+        private let centerRadius: CGFloat = 44
         private var firstTap: (time: TimeInterval, location: CGPoint)?
-        private var lastDoubleTapTime: TimeInterval = -.infinity
         private var delayedSingleTap: DispatchWorkItem?
 
         @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
             let now = CACurrentMediaTime()
             let location = gesture.location(in: view)
-            let window = VideoPlayerLayerView.doubleTapWindow
 
             if let first = firstTap,
-               now - first.time < window,
+               now - first.time < doubleTapWindow,
                hypot(location.x - first.location.x, location.y - first.location.y) < 60 {
                 firstTap = nil
-                lastDoubleTapTime = now
                 delayedSingleTap?.cancel()
                 parent.onDoubleTapSeek(location.x < view.bounds.width / 2 ? -10 : 10)
                 return
@@ -173,11 +175,14 @@ struct VideoPlayerLayerView: UIViewRepresentable {
 
             firstTap = (now, location)
             delayedSingleTap?.cancel()
-            if now - lastDoubleTapTime < window * 2 {
-                // Probably another double tap: wait, so the controls don't flash between seeks.
-                let work = DispatchWorkItem { [weak self] in self?.parent.onSingleTap() }
+            let isCentered = hypot(location.x - view.bounds.midX, location.y - view.bounds.midY) < centerRadius
+            if parent.delaysSingleTap, !isCentered {
+                let work = DispatchWorkItem { [weak self] in
+                    self?.firstTap = nil
+                    self?.parent.onSingleTap()
+                }
                 delayedSingleTap = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + window, execute: work)
+                DispatchQueue.main.asyncAfter(deadline: .now() + doubleTapWindow, execute: work)
             } else {
                 parent.onSingleTap()
             }

@@ -533,4 +533,12 @@ final class ClairCoreTests: XCTestCase {
         XCTAssertEqual(SponsorBlockClient.sha256Prefix(for: "dQw4w9WgXcQ", length: 5), "5f6b0")
         XCTAssertEqual(SponsorBlockClient.sha256Prefix(for: "dQw4w9WgXcQ", length: 0), "")
     }
+
+    func testChapterAtTime() {
+        let chapters = [VideoChapter(title: "A", startSeconds: 5), VideoChapter(title: "B", startSeconds: 60)]
+        XCTAssertEqual(chapters.chapter(at: 0)?.title, "A")
+        XCTAssertEqual(chapters.chapter(at: 59.9)?.title, "A")
+        XCTAssertEqual(chapters.chapter(at: 60)?.title, "B")
+        XCTAssertNil([VideoChapter]().chapter(at: 10))
+    }
 }

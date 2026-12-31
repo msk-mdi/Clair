@@ -10,15 +10,17 @@ struct VideoScrubberBar: View {
     let duration: Double
     let chapters: [VideoChapter]
     let sponsorSegments: [SponsorSegment]
+    @Binding var isScrubbing: Bool
     let onSeek: (Double) -> Void
 
-    @State private var isDragging = false
-    @State private var dragFraction: Double = 0
+    /// Position under the finger. Resets by itself, even when the system cancels the drag.
+    @GestureState private var dragFraction: Double?
 
     var body: some View {
         GeometryReader { geo in
             let width = max(1, geo.size.width)
-            let progress = isDragging ? dragFraction : fraction(currentTime)
+            let isDragging = dragFraction != nil
+            let progress = dragFraction ?? fraction(currentTime)
             let barHeight: CGFloat = isDragging ? 7 : 4
 
             ZStack(alignment: .leading) {
@@ -65,19 +67,51 @@ struct VideoScrubberBar: View {
             }
             .frame(height: 28)
             .contentShape(Rectangle())
+            .overlay(alignment: .topLeading) {
+                if let dragFraction, duration > 0 {
+                    scrubPreview(at: dragFraction * duration)
+                        // Centered above the thumb, without going past the ends of the bar.
+                        .visualEffect { content, preview in
+                            let size = preview.size
+                            return content.offset(
+                                x: max(0, min(width - size.width, width * dragFraction - size.width / 2)),
+                                y: -size.height
+                            )
+                        }
+                }
+            }
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        isDragging = true
-                        dragFraction = min(1, max(0, value.location.x / width))
+                    .updating($dragFraction) { value, fraction, _ in
+                        fraction = min(1, max(0, value.location.x / width))
                     }
                     .onEnded { value in
-                        isDragging = false
                         if duration > 0 { onSeek(min(1, max(0, value.location.x / width)) * duration) }
                     }
             )
         }
         .frame(height: 28)
+        .onChange(of: dragFraction != nil) { _, isDragging in isScrubbing = isDragging }
+    }
+
+    /// Time and chapter where the video will resume when the finger lifts.
+    private func scrubPreview(at time: Double) -> some View {
+        HStack(spacing: 6) {
+            Text(TimeFormatter.format(seconds: Int(time)))
+                .monospacedDigit()
+                .fixedSize()
+            if let chapter = chapters.chapter(at: time) {
+                Text(chapter.title)
+                    .lineLimit(1)
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(.black.opacity(0.75), in: Capsule())
+        .allowsHitTesting(false)
     }
 
     private func fraction(_ time: Double) -> Double {
@@ -103,10 +137,6 @@ struct PlayerOverlayView: View {
     var onSkip: (Double) -> Void = { _ in }
     /// True in the mini player, where the controls are transparent but still mounted.
     var isHidden = false
-
-    /// False just after the controls appear, so the second tap of a double tap reaches the video
-    /// instead of a button that showed up under the finger.
-    @State private var buttonsAcceptTaps = false
 
     private let speeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
 
@@ -183,26 +213,22 @@ struct PlayerOverlayView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.top, 8)
-                    .allowsHitTesting(buttonsAcceptTaps)
 
                     Spacer()
 
                     // Center transport controls
                     HStack(spacing: 42) {
                         SkipButton(isForward: false) { onSkip(-10) }
-                            .allowsHitTesting(buttonsAcceptTaps)
 
                         if engine.isLoading {
                             ProgressView()
                                 .tint(.white)
                                 .scaleEffect(1.4)
                         } else {
-                            // Always accepts taps: nobody double-taps the center to seek.
                             PlayPauseButton(playIcon: "play.circle.fill", pauseIcon: "pause.circle.fill", font: .system(size: 54))
                         }
 
                         SkipButton(isForward: true) { onSkip(10) }
-                            .allowsHitTesting(buttonsAcceptTaps)
                     }
 
                     Spacer()
@@ -211,7 +237,6 @@ struct PlayerOverlayView: View {
                     PlayerTimelineBar(showChaptersSheet: $showChaptersSheet, isActive: !isHidden)
                         .padding(.horizontal, 14)
                         .padding(.bottom, 8)
-                        .allowsHitTesting(buttonsAcceptTaps)
                 }
             }
 
@@ -222,13 +247,6 @@ struct PlayerOverlayView: View {
                     .padding(.bottom, 14)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             }
-        }
-        .task(id: showControls) {
-            buttonsAcceptTaps = false
-            guard showControls else { return }
-            try? await Task.sleep(for: .seconds(VideoPlayerLayerView.doubleTapWindow))
-            guard !Task.isCancelled else { return }
-            buttonsAcceptTaps = true
         }
     }
 
@@ -298,6 +316,8 @@ private struct PlayerTimelineBar: View {
     @Binding var showChaptersSheet: Bool
     let isActive: Bool
 
+    @State private var isScrubbing = false
+
     var body: some View {
         // AVPlayer's own clock isn't observed: a hidden timeline keeps its place without updating 4 times a second.
         let time = isActive ? engine.currentTime : frozenTime
@@ -352,6 +372,8 @@ private struct PlayerTimelineBar: View {
                         .foregroundStyle(.white)
                 }
             }
+            // The scrubber's preview takes this row's place.
+            .opacity(isScrubbing ? 0 : 1)
 
             VideoScrubberBar(
                 currentTime: time,
@@ -359,6 +381,7 @@ private struct PlayerTimelineBar: View {
                 duration: engine.duration,
                 chapters: engine.currentVideo?.chapters ?? [],
                 sponsorSegments: engine.sponsorSegments,
+                isScrubbing: $isScrubbing,
                 onSeek: { engine.seek(to: $0) }
             )
         }
@@ -633,6 +656,7 @@ struct VideoDetailView: View {
             pipToggleToken: $pipToggleToken,
             onDoubleTapSeek: handleVideoDoubleTap,
             onSingleTap: handleVideoSingleTap,
+            delaysSingleTap: engine.isPlayerExpanded && !showControls,
             fillsView: isFullscreen && settings.fullscreenZoomToFill,
             onPinchZoom: { zoomIn in
                 if isFullscreen { settings.fullscreenZoomToFill = zoomIn }

@@ -115,8 +115,7 @@ final class PlayerEngine {
     }
 
     private func updateCurrentChapter(at time: Double) {
-        let chapters = currentVideo?.chapters ?? []
-        let next = chapters.last { $0.startSeconds <= time + 0.5 } ?? chapters.first
+        let next = currentVideo?.chapters.chapter(at: time + 0.5)
         if currentChapter?.id != next?.id {
             currentChapter = next
         }

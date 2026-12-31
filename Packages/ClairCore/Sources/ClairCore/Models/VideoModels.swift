@@ -77,6 +77,13 @@ public struct VideoChapter: Sendable, Codable, Identifiable, Hashable {
     }
 }
 
+extension [VideoChapter] {
+    /// The chapter playing at `time`; the first one when `time` comes before it.
+    public func chapter(at time: Double) -> VideoChapter? {
+        last { $0.startSeconds <= time } ?? first
+    }
+}
+
 public struct MediaStream: Sendable, Codable, Hashable {
     public var itag: Int
     public var url: URL
