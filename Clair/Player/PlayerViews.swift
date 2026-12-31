@@ -215,32 +215,12 @@ struct PlayerOverlayView: View {
                 }
             }
 
-            // Floating SponsorBlock Manual Skip Pill or Auto-Skip Undo Toast
-            VStack {
-                Spacer()
-                HStack {
-                    Spacer()
-                    if let manual = engine.manualSkipSegment {
-                        Button(action: engine.performManualSponsorSkip) {
-                            Label("Skip \(manual.category.displayName)", systemImage: "forward.end.fill")
-                                .pill(manual.category.color.opacity(0.9))
-                                .foregroundStyle(.black)
-                        }
-                    } else if let toast = engine.activeSkipToast {
-                        HStack(spacing: 10) {
-                            Text("Skipped \(toast.category.displayName)")
-                                .font(.caption.weight(.medium))
-                            Button("Undo", action: engine.undoSponsorSkip)
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.yellow)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(.ultraThinMaterial, in: Capsule())
-                    }
-                }
-                .padding(.trailing, 12)
-                .padding(.bottom, showControls ? 68 : 14)
+            // With the controls visible, the pill sits in the timeline row instead, clear of the play button.
+            if !showControls {
+                SponsorSkipPill()
+                    .padding(.trailing, 12)
+                    .padding(.bottom, 14)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             }
         }
         .task(id: showControls) {
@@ -281,6 +261,35 @@ extension View {
     }
 }
 
+/// SponsorBlock's manual skip button, or the undo toast after an automatic skip.
+private struct SponsorSkipPill: View {
+    @Environment(PlayerEngine.self) private var engine
+
+    var body: some View {
+        if let manual = engine.manualSkipSegment {
+            Button(action: engine.performManualSponsorSkip) {
+                Label("Skip \(manual.category.displayName)", systemImage: "forward.end.fill")
+                    .lineLimit(1)
+                    .pill(manual.category.color.opacity(0.9))
+                    .foregroundStyle(.black)
+            }
+        } else if let toast = engine.activeSkipToast {
+            HStack(spacing: 10) {
+                Text("Skipped \(toast.category.displayName)")
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Button("Undo", action: engine.undoSponsorSkip)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.yellow)
+                    .fixedSize()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(.ultraThinMaterial, in: Capsule())
+        }
+    }
+}
+
 // MARK: - Isolated 4 Hz Timeline Bar
 
 private struct PlayerTimelineBar: View {
@@ -297,6 +306,7 @@ private struct PlayerTimelineBar: View {
                 Text("\(TimeFormatter.format(seconds: Int(time))) / \(TimeFormatter.format(seconds: Int(engine.duration)))")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.white)
+                    .fixedSize()
 
                 if let chapter = engine.currentChapter {
                     Button {
@@ -314,6 +324,12 @@ private struct PlayerTimelineBar: View {
                 }
 
                 Spacer()
+
+                // The negative padding keeps the row's height, so the other controls don't move.
+                SponsorSkipPill()
+                    .padding(.vertical, -8)
+                    .padding(.trailing, 6)
+                    .layoutPriority(1)
 
                 if engine.isFullscreen {
                     Button {
